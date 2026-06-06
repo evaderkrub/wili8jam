@@ -22,6 +22,9 @@
 #include "tlsf/tlsf.h"
 #include "fatfs/ff.h"
 #include "pico/stdlib.h"
+#ifdef WILI8C_PROFILE
+#include "host_prof.h"
+#endif
 
 #include <string.h>
 #include <stdio.h>
@@ -422,6 +425,9 @@ static void cart_gameloop_inner(lua_State *L) {
     // Main game loop
     while (true) {
         absolute_time_t frame_start = get_absolute_time();
+#ifdef WILI8C_PROFILE
+        wp_frame_begin();
+#endif
 
         // Update input state
         input_update();
@@ -444,11 +450,17 @@ static void cart_gameloop_inner(lua_State *L) {
             // Measure CPU usage before flip (game logic only, not DVI blit)
             int64_t game_elapsed = absolute_time_diff_us(frame_start, get_absolute_time());
             p8_set_cpu_usage((float)game_elapsed / (float)frame_us);
+#ifdef WILI8C_PROFILE
+            wp_add_game_us((uint64_t)game_elapsed);
+#endif
 
             gfx_flip();
         } else {
             int64_t game_elapsed = absolute_time_diff_us(frame_start, get_absolute_time());
             p8_set_cpu_usage((float)game_elapsed / (float)frame_us);
+#ifdef WILI8C_PROFILE
+            wp_add_game_us((uint64_t)game_elapsed);
+#endif
         }
 
         // Frame timing — sleep for remaining time (includes flip cost)
@@ -456,6 +468,9 @@ static void cart_gameloop_inner(lua_State *L) {
         int64_t remaining = (int64_t)frame_us - total_elapsed;
         if (remaining > 0)
             sleep_us(remaining);
+#ifdef WILI8C_PROFILE
+        wp_frame_end();
+#endif
     }
 
     p8_set_gameloop_mode(false);
@@ -480,6 +495,14 @@ void p8_cart_gameloop(lua_State *L) {
     p8_register_print(L);
     if (!call_global(L, "_init")) {
         printf("Cart _init() failed, entering REPL\n");
+        p8_set_gameloop_mode(false);
+        return;
+    }
+    // _init may have ASSIGNED _update/_draw; re-check before looping so a
+    // cart with only _init doesn't spin in an empty loop.
+    if (!has_global_func(L, "_update") && !has_global_func(L, "_update60") &&
+        !has_global_func(L, "_draw")) {
+        printf("No _update/_draw after _init, returning\n");
         p8_set_gameloop_mode(false);
         return;
     }
@@ -684,8 +707,11 @@ int p8_cart_run(lua_State *L, const char *path) {
         return -1;
     }
 
-    // Enter game loop if _update, _update60, or _draw is defined
-    if (has_global_func(L, "_update") || has_global_func(L, "_update60") || has_global_func(L, "_draw")) {
+    // Enter game loop if _update, _update60, or _draw is defined — or if
+    // _init is: carts commonly assign _update/_draw INSIDE _init
+    // (`function _init() _update=scr_main_update ... end`).
+    if (has_global_func(L, "_update") || has_global_func(L, "_update60") ||
+        has_global_func(L, "_draw") || has_global_func(L, "_init")) {
         p8_cart_gameloop(L);
     }
 
@@ -731,9 +757,16 @@ int p8_cart_reload(int dest, int src, int len, const char *filename) {
     }
     memcpy(saved, mem, 0x8000);
 
-    // Parse .p8 into virtual memory (gives us fresh cart data)
+    // Parse the cart into virtual memory (gives us fresh cart data).
+    // PNG carts MUST go through the PNG loader — running the text-section
+    // parser over raw PNG bytes reads wild memory.
     size_t lua_len;
-    char *lua_code = p8_cart_parse(file_data, file_len, &lua_len);
+    char *lua_code;
+    if (is_p8png(path)) {
+        lua_code = p8_png_load((const uint8_t *)file_data, file_len, &lua_len);
+    } else {
+        lua_code = p8_cart_parse(file_data, file_len, &lua_len);
+    }
     tlsf_free(cart_tlsf, file_data);
     if (lua_code) tlsf_free(cart_tlsf, lua_code); // don't need lua code
 

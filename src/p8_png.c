@@ -457,52 +457,107 @@ static char *decompress_old(const uint8_t *src, size_t src_len,
 
 // ============================================================
 // PICO-8 code decompression — new PXA format
+//
+// Bit layout (matches Lexaloffle's reference implementation in
+// dansanderson/lexaloffle/pxa_compress_snippets.c, PICO-8 0.2.4c):
+//
+//   instruction = 1 bit
+//     0 = back-reference block
+//          offset = getnum() + 1            (raw -1 sentinel -> raw block)
+//          length = getchain(3, ...) + 3    (min block length)
+//          copy length bytes from out[pos - offset]
+//     1 = literal (move-to-front coded character)
+//          unary 1-bits N terminated by 0
+//          read (4 + N) bits as v
+//          lpos = ((1 << N) - 1) << 4 + v
+//          emit literal[lpos]; move it to front
+//
+// getnum prefix:
+//     1   -> 5-bit value
+//     01  -> 10-bit value (0000000000 = raw-block sentinel = -1)
+//     00  -> 15-bit value
+//
+// getchain(link_bits=N, max_bits): read N-bit groups, summing them while
+// each equals (1<<N)-1. Stop on a smaller value or once max_bits read.
 // ============================================================
+
+#define PXA_BLOCK_DIST_BITS       5
+#define PXA_BLOCK_LEN_CHAIN_BITS  3
+#define PXA_TINY_LITERAL_BITS     4
+#define PXA_MIN_BLOCK_LEN         3
+
+static int br_chain(bitreader_t *br, int link_bits, int max_bits) {
+    int max_link_val = (1 << link_bits) - 1;
+    int val = 0, vv = max_link_val, bits_read = 0;
+    while (vv == max_link_val) {
+        vv = (int)br_bits(br, link_bits);
+        bits_read += link_bits;
+        val += vv;
+        if (bits_read >= max_bits) return val;
+    }
+    return val;
+}
+
+static int br_num(bitreader_t *br) {
+    int chain = br_chain(br, 1, 2);
+    int bits = (3 - chain) * PXA_BLOCK_DIST_BITS;
+    int val = (int)br_bits(br, bits);
+    if (val == 0 && bits == 10) return -1;  // raw-block sentinel
+    return val;
+}
 
 static char *decompress_pxa(const uint8_t *src, size_t src_len,
                              size_t decomp_len, size_t *out_len) {
     char *out = (char *)tlsf_malloc(png_tlsf, decomp_len + 1);
     if (!out) return NULL;
 
-    // Initialize move-to-front table
-    uint8_t mtf[256];
-    for (int i = 0; i < 256; i++) mtf[i] = (uint8_t)i;
+    int literal[256];
+    for (int i = 0; i < 256; i++) literal[i] = i;
 
     bitreader_t br;
     br_init(&br, src, src_len);
 
     size_t oi = 0;
     while (oi < decomp_len) {
-        int header = br_bit(&br);
+        int block_type = br_bit(&br);
 
-        if (header == 1) {
-            // MTF character
-            int unary = 0;
-            while (br_bit(&br) == 1) unary++;
+        if (block_type == 0) {
+            // Back-reference (or raw block).
+            int block_offset = br_num(&br) + 1;
 
-            int unary_mask = (1 << unary) - 1;
-            int index = (int)br_bits(&br, 4 + unary) + (unary_mask << 4);
-
-            if (index >= 256) break; // invalid
-
-            uint8_t ch = mtf[index];
-            // Move to front
-            for (int i = index; i > 0; i--) mtf[i] = mtf[i - 1];
-            mtf[0] = ch;
-
-            out[oi++] = (char)ch;
+            if (block_offset == 0) {
+                // Raw block — read raw bytes until null terminator.
+                while (oi < decomp_len) {
+                    uint8_t b = (uint8_t)br_bits(&br, 8);
+                    if (b == 0) break;
+                    out[oi++] = (char)b;
+                }
+            } else {
+                int block_len = br_chain(&br, PXA_BLOCK_LEN_CHAIN_BITS, 100000)
+                              + PXA_MIN_BLOCK_LEN;
+                if (block_offset > (int)oi) break;  // invalid back-ref
+                while (block_len > 0 && oi < decomp_len) {
+                    out[oi] = out[oi - block_offset];
+                    oi++;
+                    block_len--;
+                }
+            }
         } else {
-            // Copy reference
-            int offset_bits = br_bit(&br);
-            int length_bits = br_bit(&br);
-            int offset = (int)br_bits(&br, 3 + offset_bits);
-            int length = (int)br_bits(&br, 4 + length_bits);
+            // Literal: move-to-front coded character.
+            int lpos = 0, bits = 0, safety = 0;
+            while (br_bit(&br) == 1 && safety++ < 16) {
+                lpos += (1 << (PXA_TINY_LITERAL_BITS + bits));
+                bits++;
+            }
+            bits += PXA_TINY_LITERAL_BITS;
+            lpos += (int)br_bits(&br, bits);
+            if (lpos > 255) break;  // malformed
 
-            if (offset == 0 || offset > (int)oi) break; // invalid
+            int c = literal[lpos];
+            for (int i = lpos; i > 0; i--) literal[i] = literal[i - 1];
+            literal[0] = c;
 
-            for (int ci = 0; ci < length && oi < decomp_len; ci++)
-                out[oi + ci] = out[oi - offset + ci];
-            oi += length;
+            out[oi++] = (char)c;
         }
     }
 

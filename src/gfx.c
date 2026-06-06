@@ -404,7 +404,14 @@ static int unicode_to_p8scii(uint32_t cp) {
 
 // --- Internal helpers ---
 
+#ifdef WILI8C_PROFILE
+#include "host_prof.h"
+#endif
+
 static inline void pset_fast(int x, int y, uint8_t c) {
+#ifdef WILI8C_PROFILE
+    wp_inc_pset_fast();
+#endif
     int idx = y * (GFX_WIDTH / 2) + (x >> 1);
     if (x & 1)
         fb4[idx] = (fb4[idx] & 0x0F) | (c << 4);
