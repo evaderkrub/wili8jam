@@ -922,6 +922,24 @@ bool p8_editor_load(const char *path) {
     return load_file(path);
 }
 
+void p8_editor_clear(void) {
+    if (!ensure_allocated()) return;
+    text_len = 0;
+    text[0] = '\0';
+    ed_path[0] = '\0';
+    cur_pos = cur_row = cur_col = 0;
+    scroll_x = scroll_y = 0;
+    sel_active = false;
+    ed_dirty = false;
+    p8_editor_shell_set_dirty(false);
+    cache_rebuild();
+}
+
+void p8_editor_set_path(const char *path) {
+    if (!ensure_allocated()) return;
+    snprintf(ed_path, sizeof(ed_path), "%s", path ? path : "");
+}
+
 bool p8_editor_save(const char *path) {
     if (!ensure_allocated()) return false;
     if (!text) return false;

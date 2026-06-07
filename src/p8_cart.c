@@ -13,6 +13,7 @@
 #include "p8_png.h"
 #include "p8_console.h"
 #include "p8_editor.h"
+#include "p8_editor_gfx.h"
 #include "gfx.h"
 #include "input.h"
 #include "audio.h"
@@ -609,13 +610,21 @@ int p8_cart_load(lua_State *L, const char *path) {
             p8_rom_set_loaded(true);
         }
     }
+    p8_editor_gfx_reset();
 
     // Free lua code — we only loaded data sections
     tlsf_free(cart_tlsf, lua_code);
 
     // Load code into editor buffer (.p8 only — .p8.png code is compressed)
-    if (!is_p8png(path))
+    if (!is_p8png(path)) {
         p8_editor_load(path);
+    } else {
+        /* PNG carts: clear the editor buffer so run() doesn't execute stale
+           code from a previously loaded cart. Set the path so save() writes
+           to <name>.p8 (the extension rewrite happens in p8_editor_save). */
+        p8_editor_clear();
+        p8_editor_set_path(path);
+    }
 
     printf("Loaded: %s\n", path);
     p8_console_printf("loaded %s\n", path);
@@ -680,6 +689,7 @@ int p8_cart_run(lua_State *L, const char *path) {
             p8_rom_set_loaded(true);
         }
     }
+    p8_editor_gfx_reset();
 
     // Preprocess PICO-8 syntax
     size_t pp_len;

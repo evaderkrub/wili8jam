@@ -43,6 +43,12 @@ static int  sel_x, sel_y, sel_w, sel_h;
 static bool sel_dragging = false;
 static int  drag_x0, drag_y0;
 
+/* selection move: picked-up pixels being dragged */
+static bool    sel_moving = false;
+static uint8_t sel_pick[32 * 32];
+static int     pick_w, pick_h;
+static int     move_off_x, move_off_y;   /* grab offset within the selection */
+
 /* pan anchor: screen coords + view snapshot at press */
 static int pan_mx0, pan_my0, pan_vx0, pan_vy0;
 
@@ -58,6 +64,7 @@ static bool fullscreen_sheet = false;
 static int  fs_scroll = 0;          /* hidden rows: 0..6 (128 sheet rows, 122 visible) */
 
 static void mark_dirty(void);   /* forward decl — defined after geometry */
+static void set_sprite(int idx); /* forward decl — used by p8_editor_gfx_reset */
 
 /* --- undo: snapshots of sheet (0x2000) + flags (0x100) ---
  * ~264 KB static on the host; device builds shrink via -DUNDO_DEPTH=4.
@@ -114,6 +121,18 @@ static void undo_redo(void) {
     mark_dirty();
 }
 
+void p8_editor_gfx_reset(void) {
+    undo_count = 0;
+    redo_count = 0;
+    undo_head = 0;
+    sel_active = false;
+    sel_dragging = false;
+    sel_moving = false;
+    clip_w = clip_h = 0;
+    set_sprite(0);
+    fullscreen_sheet = false;
+}
+
 /* --- geometry helpers --- */
 #define CANVAS_X 8
 #define CANVAS_Y 12
@@ -134,6 +153,11 @@ static void clamp_view(void) {
 static void set_sprite(int idx) {
     if (idx < 0) idx = 0;
     if (idx > 255) idx = 255;
+    /* drop any in-progress move: stamp picked pixels at current position */
+    if (sel_moving) {
+        sheet_write_region(SHEET(), sel_x, sel_y, pick_w, pick_h, sel_pick);
+        sel_moving = false;
+    }
     cur_spr = idx;
     view_x = (idx % 16) * 8;
     view_y = (idx / 16) * 8;
@@ -177,10 +201,30 @@ static void handle_canvas_press(int sx, int sy, bool fresh_press) {
         break;
     case TOOL_SELECT:
         if (fresh_press) {
-            drag_x0 = sx; drag_y0 = sy;
-            sel_dragging = true;
+            if (sel_active &&
+                sx >= sel_x && sx < sel_x + sel_w &&
+                sy >= sel_y && sy < sel_y + sel_h) {
+                /* pick up the selection: cut it from the sheet and drag */
+                undo_push();
+                pick_w = sel_w > 32 ? 32 : sel_w;
+                pick_h = sel_h > 32 ? 32 : sel_h;
+                sheet_read_region(SHEET(), sel_x, sel_y, pick_w, pick_h, sel_pick);
+                for (int y = 0; y < pick_h; y++)
+                    for (int x = 0; x < pick_w; x++)
+                        sheet_set(SHEET(), sel_x + x, sel_y + y, 0);
+                move_off_x = sx - sel_x;
+                move_off_y = sy - sel_y;
+                sel_moving = true;
+                mark_dirty();
+            } else {
+                drag_x0 = sx; drag_y0 = sy;
+                sel_dragging = true;
+            }
         }
-        if (sel_dragging) {
+        if (sel_moving) {
+            sel_x = sx - move_off_x;
+            sel_y = sy - move_off_y;
+        } else if (sel_dragging) {
             sel_x = drag_x0 < sx ? drag_x0 : sx;
             sel_y = drag_y0 < sy ? drag_y0 : sy;
             sel_w = (drag_x0 < sx ? sx - drag_x0 : drag_x0 - sx) + 1;
@@ -287,7 +331,14 @@ static void gfx_ed_input(void) {
         }
     }
 
-    if (!l_now) sel_dragging = false;
+    if (!l_now) {
+        if (sel_moving) {
+            sheet_write_region(SHEET(), sel_x, sel_y, pick_w, pick_h, sel_pick);
+            sel_moving = false;
+            mark_dirty();
+        }
+        sel_dragging = false;
+    }
 
     /* wheel zoom */
     int wz = input_mouse_wheel();
@@ -296,6 +347,10 @@ static void gfx_ed_input(void) {
 
     /* --- keyboard --- */
     bool ctrl = ed_ctrl_held(), shift = ed_shift_held();
+
+    /* while a move is in flight, region ops would act on the cut (empty) area;
+       skip the entire keyboard block until the move is stamped on release */
+    if (!sel_moving) {
 
     /* region for ops: the selection, else the whole current view */
     int rx = sel_active ? sel_x : view_x;
@@ -350,6 +405,8 @@ static void gfx_ed_input(void) {
     if (ctrl && ed_kp(K_Z)) undo_do();
     if (ctrl && ed_kp(K_Y)) undo_redo();
 
+    } /* end !sel_moving keyboard guard */
+
     prev_btn = btn;
 }
 
@@ -370,6 +427,18 @@ static void draw_canvas(void) {
         }
     }
     gfx_rect(CANVAS_X - 1, CANVAS_Y - 1, CANVAS_X + CANVAS_PX, CANVAS_Y + CANVAS_PX, 0);
+    if (sel_moving) {
+        int cp3 = cell_px();
+        for (int y = 0; y < pick_h; y++)
+            for (int x = 0; x < pick_w; x++) {
+                int sxp = sel_x + x, syp = sel_y + y;
+                if (sxp < view_x || sxp >= view_x + view_size()) continue;
+                if (syp < view_y || syp >= view_y + view_size()) continue;
+                int px = CANVAS_X + (sxp - view_x) * cp3;
+                int py = CANVAS_Y + (syp - view_y) * cp3;
+                gfx_rectfill(px, py, px + cp3 - 1, py + cp3 - 1, sel_pick[y * pick_w + x]);
+            }
+    }
     if (sel_active) {
         int cp2 = cell_px();
         int x0 = CANVAS_X + (sel_x - view_x) * cp2;
