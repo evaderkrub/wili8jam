@@ -50,6 +50,9 @@ static bool shell_dirty = false;
 void p8_editor_shell_set_dirty(bool d) { shell_dirty = d; }
 bool p8_editor_shell_dirty(void)       { return shell_dirty; }
 
+static int requested_tab = -1;
+void p8_editor_shell_request_tab(int tab) { requested_tab = tab; }
+
 static void switch_tab(int tab) {
     if (tab == active_tab || tab < 0 || tab >= ED_TAB_COUNT) return;
     if (modules[active_tab]->leave) modules[active_tab]->leave();
@@ -119,6 +122,7 @@ void p8_editor_shell_enter(int tab) {
         if (alt && ed_kp(K_LEFT))  switch_tab((active_tab + ED_TAB_COUNT - 1) % ED_TAB_COUNT);
         if (alt && ed_kp(K_RIGHT)) switch_tab((active_tab + 1) % ED_TAB_COUNT);
         topbar_click();
+        if (requested_tab >= 0) { switch_tab(requested_tab); requested_tab = -1; }
 
         /* Ctrl+S: save whole cart (status shows in the top bar) */
         if (ed_ctrl_held() && ed_kp(K_S)) {

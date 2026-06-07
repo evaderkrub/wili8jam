@@ -21,6 +21,10 @@ bool p8_editor_shell_dirty(void);
 /* Register `edit`/`sprites` Lua globals. */
 void p8_editor_shell_register(lua_State *L);
 
+/* Request a tab switch, applied by the shell at the top of the next frame.
+   Used by modules (the music editor's Enter -> sfx tab jump). */
+void p8_editor_shell_request_tab(int tab);
+
 #ifdef __cplusplus
 }
 #endif
