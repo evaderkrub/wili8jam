@@ -8,7 +8,7 @@ extern "C" {
 #include "lua.h"
 #include <stdbool.h>
 
-enum { ED_TAB_CODE = 0, ED_TAB_GFX = 1, ED_TAB_SFX = 2, ED_TAB_MUSIC = 3, ED_TAB_COUNT = 4 };
+enum { ED_TAB_CODE = 0, ED_TAB_GFX = 1, ED_TAB_SFX = 2, ED_TAB_MUSIC = 3, ED_TAB_MAP = 4, ED_TAB_COUNT = 5 };
 
 /* Blocking editor workspace. Draws the tab bar, dispatches to the active
    module, returns on ESC. tab = ED_TAB_* or -1 to keep the last tab. */

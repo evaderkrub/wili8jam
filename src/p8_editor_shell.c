@@ -6,6 +6,7 @@
 #include "p8_editor_gfx.h"
 #include "p8_editor_sfx.h"
 #include "p8_editor_music.h"
+#include "p8_editor_map.h"
 #include "p8_cart.h"
 #include "p8_console.h"
 #include "gfx.h"
@@ -39,7 +40,22 @@ bool ed_shift_held(void) { return input_key(K_LSHIFT) || input_key(K_RSHIFT); }
 /* -- shell state -- */
 static int active_tab = ED_TAB_CODE;
 static const p8_ed_module *modules[ED_TAB_COUNT];
-static const char *tab_labels[ED_TAB_COUNT] = { "txt", "spr", "sfx", "mus" };
+
+/* 5x5 monochrome tab icons (bit b of row r set => pixel (b,r) lit).
+   Order matches ED_TAB_*: code, sprite, sfx, music, map. */
+static const unsigned char tab_icons[ED_TAB_COUNT][5] = {
+    { 0x1F, 0x00, 0x1F, 0x00, 0x1F },  /* code: stacked lines */
+    { 0x0E, 0x1F, 0x1F, 0x1F, 0x0E },  /* sprite: filled blob */
+    { 0x04, 0x0E, 0x15, 0x04, 0x04 },  /* sfx: up arrow / wave */
+    { 0x03, 0x05, 0x1D, 0x1C, 0x00 },  /* music: note */
+    { 0x1F, 0x15, 0x1F, 0x15, 0x1F },  /* map: grid */
+};
+static void draw_tab_icon(int x0, int tab, int color) {
+    const unsigned char *g = tab_icons[tab];
+    for (int r = 0; r < 5; r++)
+        for (int b = 0; b < 5; b++)
+            if (g[r] & (1 << b)) gfx_pset(x0 + b, r, color);
+}
 
 /* transient status message (save feedback), drawn over the cart name */
 static char status_msg[32];
@@ -74,13 +90,13 @@ static void draw_topbar(void) {
         if (sl) name = sl + 1;
         if (!name || !name[0]) name = "[new]";
         char hdr[24];
-        snprintf(hdr, sizeof(hdr), "%.8s%s", name, shell_dirty ? "*" : "");
+        snprintf(hdr, sizeof(hdr), "%.5s%s", name, shell_dirty ? "*" : "");
         gfx_print_w(hdr, 30, 0, 7, 4);
     }
     for (int t = 0; t < ED_TAB_COUNT; t++) {
         int x0 = 128 - (ED_TAB_COUNT - t) * 15;
         gfx_rectfill(x0, 0, x0 + 13, 5, t == active_tab ? 8 : 5);
-        gfx_print_w(tab_labels[t], x0 + 1, 0, t == active_tab ? 7 : 6, 4);
+        draw_tab_icon(x0 + 4, t, t == active_tab ? 7 : 6);
     }
 }
 
@@ -103,6 +119,7 @@ void p8_editor_shell_enter(int tab) {
     modules[ED_TAB_GFX]   = p8_editor_gfx_module();
     modules[ED_TAB_SFX]   = p8_editor_sfx_module();
     modules[ED_TAB_MUSIC] = p8_editor_music_module();
+    modules[ED_TAB_MAP]   = p8_editor_map_module();
 
     if (tab >= 0 && tab < ED_TAB_COUNT) active_tab = tab;
 
