@@ -17,26 +17,34 @@ void sheet_set(uint8_t *sheet, int x, int y, int c) {
     else       *b = (uint8_t)((*b & 0xF0) | (c & 0x0F));
 }
 
+/* Mark-on-push fill never holds more than ~8200 entries for a full
+ * 128x128 fill; 16384 is generous. Device builds can shrink this
+ * (-DP8_FILL_STACK_DEPTH=8192 halves it to 64 KB). */
+#ifndef P8_FILL_STACK_DEPTH
+#define P8_FILL_STACK_DEPTH 16384
+#endif
+
 void sheet_fill(uint8_t *sheet, int rx, int ry, int rw, int rh,
                 int x, int y, int c) {
     if (x < rx || x >= rx + rw || y < ry || y >= ry + rh) return;
     int target = sheet_get(sheet, x, y);
     if (target == (c & 0x0F)) return;
-    /* explicit stack — sheet max 16384 pixels */
-    static int stack[16384][2];
+    static int stack[P8_FILL_STACK_DEPTH][2];
     int sp = 0;
+    sheet_set(sheet, x, y, c);           /* mark on push */
     stack[sp][0] = x; stack[sp][1] = y; sp++;
     while (sp > 0) {
         sp--;
         int px = stack[sp][0], py = stack[sp][1];
-        if (px < rx || px >= rx + rw || py < ry || py >= ry + rh) continue;
-        if (sheet_get(sheet, px, py) != target) continue;
-        sheet_set(sheet, px, py, c);
-        if (sp < 16380) {
-            stack[sp][0] = px - 1; stack[sp][1] = py;     sp++;
-            stack[sp][0] = px + 1; stack[sp][1] = py;     sp++;
-            stack[sp][0] = px;     stack[sp][1] = py - 1; sp++;
-            stack[sp][0] = px;     stack[sp][1] = py + 1; sp++;
+        static const int dx4[] = {-1, 1,  0, 0};
+        static const int dy4[] = { 0, 0, -1, 1};
+        for (int d = 0; d < 4; d++) {
+            int nx = px + dx4[d], ny = py + dy4[d];
+            if (nx >= rx && nx < rx + rw && ny >= ry && ny < ry + rh &&
+                sheet_get(sheet, nx, ny) == target) {
+                sheet_set(sheet, nx, ny, c);  /* mark on push */
+                stack[sp][0] = nx; stack[sp][1] = ny; sp++;
+            }
         }
     }
 }
@@ -56,7 +64,7 @@ void sheet_write_region(uint8_t *sheet, int rx, int ry, int rw, int rh,
 }
 
 /* All transforms: read region to a temp pixel buffer, write transformed. */
-static uint8_t tmp_px[SHEET_W * SHEET_H];
+static uint8_t tmp_px[SHEET_W * SHEET_H]; /* 16 KB static footprint */
 
 void sheet_flip_x(uint8_t *sheet, int rx, int ry, int rw, int rh) {
     sheet_read_region(sheet, rx, ry, rw, rh, tmp_px);

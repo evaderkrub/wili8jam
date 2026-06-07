@@ -75,6 +75,31 @@ int main(void) {
     check("region-roundtrip", memcmp(px, back, 6) == 0);
     check("region-placed", sheet_get(sheet, 5, 9) == 1 && sheet_get(sheet, 7, 10) == 6);
 
+    /* fill starting inside a colored island: island recolors, bg untouched */
+    memset(sheet, 0, sizeof(sheet));
+    sheet_set(sheet, 2, 2, 3); sheet_set(sheet, 3, 2, 3);
+    sheet_set(sheet, 2, 3, 3); sheet_set(sheet, 3, 3, 3);
+    sheet_fill(sheet, 0, 0, 8, 8, 2, 2, 9);
+    check("fill-inside-island", sheet_get(sheet, 2, 2) == 9 && sheet_get(sheet, 3, 3) == 9);
+    check("fill-inside-bg-untouched", sheet_get(sheet, 0, 0) == 0 && sheet_get(sheet, 7, 7) == 0);
+
+    /* full-sheet fill must complete (mark-on-push regression test) */
+    memset(sheet, 0, sizeof(sheet));
+    sheet_fill(sheet, 0, 0, 128, 128, 64, 64, 5);
+    int all5 = 1;
+    for (int y = 0; y < 128 && all5; y++)
+        for (int x = 0; x < 128; x++)
+            if (sheet_get(sheet, x, y) != 5) { all5 = 0; break; }
+    check("fill-full-sheet", all5);
+
+    /* rot90 2x2: [[1,2],[3,4]] rotates clockwise to [[3,1],[4,2]] */
+    memset(sheet, 0, sizeof(sheet));
+    sheet_set(sheet, 0, 0, 1); sheet_set(sheet, 1, 0, 2);
+    sheet_set(sheet, 0, 1, 3); sheet_set(sheet, 1, 1, 4);
+    sheet_rot90(sheet, 0, 0, 2, 2);
+    check("rot90-2x2", sheet_get(sheet, 0, 0) == 3 && sheet_get(sheet, 1, 0) == 1
+                    && sheet_get(sheet, 0, 1) == 4 && sheet_get(sheet, 1, 1) == 2);
+
     printf("\n=== Results: %d/%d passed ===\n", tests_passed, tests_run);
     return tests_passed == tests_run ? 0 : 1;
 }

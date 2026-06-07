@@ -23,7 +23,8 @@ void sheet_rot90 (uint8_t *sheet, int rx, int ry, int rw, int rh); /* square reg
 void sheet_shift (uint8_t *sheet, int rx, int ry, int rw, int rh,
                   int dx, int dy);                                  /* wraps */
 
-/* Copy a region into/out of a packed pixel buffer (1 byte per pixel) */
+/* Copy a region into/out of a packed pixel buffer (1 byte per pixel);
+ * pixels[] must be rw*rh bytes. */
 void sheet_read_region (const uint8_t *sheet, int rx, int ry, int rw, int rh,
                         uint8_t *pixels);
 void sheet_write_region(uint8_t *sheet, int rx, int ry, int rw, int rh,
