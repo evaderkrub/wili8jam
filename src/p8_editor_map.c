@@ -95,6 +95,10 @@ static void draw_viewport(void) {
         int x0 = (sel_c - view_col) * 8, y0 = VIEW_Y + (sel_r - view_row) * 8;
         gfx_rect(x0, y0, x0 + sel_w * 8 - 1, y0 + sel_h * 8 - 1, 11);
     }
+    if (tool == TOOL_STAMP && (blk_w > 1 || blk_h > 1)) {
+        int x0 = (cur_cx - view_col) * 8, y0 = VIEW_Y + (cur_cy - view_row) * 8;
+        gfx_rect(x0, y0, x0 + blk_w * 8 - 1, y0 + blk_h * 8 - 1, 10);
+    }
 }
 
 static const char tool_glyph[TOOL_COUNT] = { 'd', 'p', 'f', 's', 't' };
@@ -167,13 +171,23 @@ static void map_input(void) {
         if (mx >= 112 && mx < 121) overview = !overview;
     }
 
-    /* tile picker: click = single tile (Task 5 adds drag block) */
-    if (l_fresh && my >= PICK_Y) {
+    /* tile picker: click = single tile, drag = NxM block */
+    if (my >= PICK_Y) {
         int c = mx / 8, r = (my - PICK_Y) / 8;
-        if (c < PICK_COLS && r < PICK_ROWS) {
-            cur_tile = sheet_page * 64 + r * 16 + c;
-            blk_w = blk_h = 1;
+        bool in = (c >= 0 && c < PICK_COLS && r >= 0 && r < PICK_ROWS);
+        if (l_fresh && in) {
+            blk_dragging = true;
+            blk_anchor = sheet_page * 64 + r * 16 + c;
+            cur_tile = blk_anchor; blk_w = blk_h = 1;
         }
+        if (blk_dragging && l_now && in) {
+            int ac = blk_anchor % 16, ar = (blk_anchor % 64) / 16;
+            int c0 = c < ac ? c : ac, r0 = r < ar ? r : ar;
+            blk_w = (c > ac ? c - ac : ac - c) + 1;
+            blk_h = (r > ar ? r - ar : ar - r) + 1;
+            cur_tile = sheet_page * 64 + r0 * 16 + c0;
+        }
+        if (blk_dragging && !l_now) blk_dragging = false;
     }
 
     /* viewport tools */
@@ -206,7 +220,17 @@ static void map_input(void) {
             }
             if (sel_dragging && !l_now) sel_dragging = false;
         }
-        /* TOOL_STAMP: Task 5 */
+        else if (tool == TOOL_STAMP) {
+            if (l_fresh) {
+                int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
+                /* the picker block is a w x h run of sprite indices starting
+                   at cur_tile, laid out row-major in the sheet (16/row) */
+                for (int y = 0; y < blk_h; y++)
+                    for (int x = 0; x < blk_w; x++)
+                        map_set(p8_rom(), c + x, r + y, cur_tile + y * 16 + x);
+                mark_dirty();
+            }
+        }
     }
 
     /* keyboard */
