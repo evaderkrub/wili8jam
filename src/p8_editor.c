@@ -11,6 +11,7 @@
 #include "p8_editor.h"
 #include "p8_cart.h"
 #include "p8_console.h"
+#include "p8_rom.h"
 #include "gfx.h"
 #include "input.h"
 #include "fatfs/ff.h"
@@ -85,12 +86,6 @@ static int want_col;    // desired column for vertical movement
 // File state
 static char ed_path[256];
 static bool ed_dirty;
-
-// Preserved .p8 file sections (header + non-lua data)
-static char *file_prefix;      // everything up to and including "__lua__\n"
-static size_t prefix_len;
-static char *file_suffix;      // everything from next __xxx__ section to EOF
-static size_t suffix_len;
 
 // Key repeat
 static uint8_t khold[256];
@@ -633,12 +628,6 @@ static void draw(void) {
 // File I/O
 // ============================================================
 
-static void free_sections(void) {
-    if (file_prefix) { tlsf_free(ed_tlsf, file_prefix); file_prefix = NULL; }
-    if (file_suffix) { tlsf_free(ed_tlsf, file_suffix); file_suffix = NULL; }
-    prefix_len = suffix_len = 0;
-}
-
 static bool load_file(const char *path) {
     static FIL fil;  // static to avoid ~600 bytes on stack
     if (f_open(&fil, path, FA_READ) != FR_OK) return false;
@@ -667,11 +656,10 @@ static bool load_file(const char *path) {
         tmp[br] = '\0';
     }
 
-    free_sections();
-
-    // Detect .p8 format
+    // Detect .p8 format (also matches .p8.png after stripping .png)
     size_t plen = strlen(path);
-    bool is_p8 = (plen >= 3 && strcmp(path + plen - 3, ".p8") == 0);
+    bool is_p8 = (plen >= 3 && strcmp(path + plen - 3, ".p8") == 0) ||
+                 (plen >= 7 && strcmp(path + plen - 7, ".p8.png") == 0);
 
     if (is_p8) {
         // Find __lua__ header
@@ -695,11 +683,6 @@ static bool load_file(const char *path) {
             while (line_end < end && *line_end != '\n') line_end++;
             if (line_end < end) line_end++; // include \n
 
-            // Save prefix (header through __lua__\n)
-            prefix_len = line_end - tmp;
-            file_prefix = (char *)tlsf_malloc(ed_tlsf, prefix_len);
-            if (file_prefix) memcpy(file_prefix, tmp, prefix_len);
-
             // Find end of lua section (next __xxx__ header or EOF)
             const char *lua_start = line_end;
             const char *lua_end = lua_start;
@@ -709,13 +692,6 @@ static bool load_file(const char *path) {
                     break;
                 }
                 lua_end++;
-            }
-
-            // Save suffix (remaining sections)
-            if (lua_end < end) {
-                suffix_len = end - lua_end;
-                file_suffix = (char *)tlsf_malloc(ed_tlsf, suffix_len);
-                if (file_suffix) memcpy(file_suffix, lua_end, suffix_len);
             }
 
             // Trim trailing newlines from lua content for editing
@@ -763,91 +739,29 @@ static bool load_file(const char *path) {
     return true;
 }
 
-// Safe write helper — checks return value and byte count
-static bool safe_write(FIL *fil, const void *data, UINT len) {
-    if (len == 0) return true;
-    UINT bw;
-    FRESULT res = f_write(fil, data, len, &bw);
-    if (res != FR_OK || bw != len) {
-        printf("  f_write failed: res=%d, wrote %u/%u\n", res, (unsigned)bw, (unsigned)len);
-        return false;
-    }
-    return true;
-}
-
 static bool save_file(void) {
     if (!ed_path[0]) return false;
 
-    // Write to a temp file first — never truncate the original until
-    // the new data is fully committed to disk.
-    static char tmp_path[260];
-    snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ed_path);
+    /* Whole-cart save: __lua__ from the editor buffer, data sections from
+       the cart ROM. (Replaces the old prefix/suffix preservation; __label__
+       is dropped by design.) */
+    size_t cap = (size_t)text_len + 40000;
+    char *out = (char *)tlsf_malloc(ed_tlsf, cap);
+    if (!out) return false;
 
-    static FIL fil;  // static to avoid ~600 bytes on stack (Lua call chain is deep)
-    FRESULT fres = f_open(&fil, tmp_path, FA_WRITE | FA_CREATE_ALWAYS);
-    if (fres != FR_OK) {
-        printf("save: f_open failed: %d\n", fres);
+    size_t n = p8_rom_serialize_cart(out, cap, text, (size_t)text_len, p8_rom());
+    if (n == 0) { tlsf_free(ed_tlsf, out); return false; }
+
+    FIL fil;
+    if (f_open(&fil, ed_path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+        tlsf_free(ed_tlsf, out);
         return false;
     }
-
-    bool ok = true;
-    size_t plen = strlen(ed_path);
-    bool is_p8 = (plen >= 3 && strcmp(ed_path + plen - 3, ".p8") == 0);
-
-    if (is_p8) {
-        // Write header
-        if (file_prefix && prefix_len > 0) {
-            ok = safe_write(&fil, file_prefix, (UINT)prefix_len);
-        } else {
-            const char *hdr =
-                "pico-8 cartridge // http://www.pico-8.com\n"
-                "version 41\n"
-                "__lua__\n";
-            ok = safe_write(&fil, hdr, (UINT)strlen(hdr));
-        }
-
-        // Write edited lua code
-        if (ok && text_len > 0)
-            ok = safe_write(&fil, text, (UINT)text_len);
-
-        // Ensure newline before next section
-        if (ok && (text_len == 0 || text[text_len - 1] != '\n'))
-            ok = safe_write(&fil, "\n", 1);
-
-        // Write preserved data sections (__gfx__, __map__, etc.)
-        if (ok && file_suffix && suffix_len > 0)
-            ok = safe_write(&fil, file_suffix, (UINT)suffix_len);
-    } else {
-        // Plain text
-        if (text_len > 0)
-            ok = safe_write(&fil, text, (UINT)text_len);
-    }
-
-    if (ok) {
-        // Flush all data to SD card before closing
-        fres = f_sync(&fil);
-        if (fres != FR_OK) {
-            printf("save: f_sync failed: %d\n", fres);
-            ok = false;
-        }
-    }
-
+    UINT bw = 0;
+    FRESULT res = f_write(&fil, out, (UINT)n, &bw);
     f_close(&fil);
-
-    if (!ok) {
-        // Write failed — delete the temp file, original is untouched
-        f_unlink(tmp_path);
-        printf("save: aborted, original file preserved\n");
-        return false;
-    }
-
-    // Success — atomically replace original with temp file
-    f_unlink(ed_path);     // remove original (ok if it doesn't exist)
-    fres = f_rename(tmp_path, ed_path);
-    if (fres != FR_OK) {
-        printf("save: rename failed: %d (data in %s)\n", fres, tmp_path);
-        return false;
-    }
+    tlsf_free(ed_tlsf, out);
+    if (res != FR_OK || bw != (UINT)n) return false;
 
     ed_dirty = false;
     return true;
@@ -874,8 +788,6 @@ static bool ensure_allocated(void) {
     cur_pos = cur_row = cur_col = scroll_y = scroll_x = want_col = 0;
     ed_dirty = false;
     ed_path[0] = '\0';
-    file_prefix = NULL; prefix_len = 0;
-    file_suffix = NULL; suffix_len = 0;
     sel_active = false; sel_anchor = 0;
     clipboard = NULL; clip_len = 0; clip_cap = 0;
 
@@ -1066,6 +978,14 @@ bool p8_editor_save(const char *path) {
     // Set path if provided
     if (path && path[0]) {
         snprintf(ed_path, sizeof(ed_path), "%s", path);
+
+        /* A cart loaded from .p8.png saves as .p8 (PICO-8 behavior).
+           Do this BEFORE the append-extension check so "x.p8.png" becomes
+           "x.p8" and is then recognised as already having the right extension. */
+        size_t pl2 = strlen(ed_path);
+        if (pl2 > 7 && strcmp(ed_path + pl2 - 7, ".p8.png") == 0)
+            ed_path[pl2 - 4] = '\0';   /* truncate ".png" */
+
         // Add .p8 extension if missing
         size_t pl = strlen(ed_path);
         if (pl < 3 || strcmp(ed_path + pl - 3, ".p8") != 0) {
