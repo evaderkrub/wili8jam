@@ -53,6 +53,63 @@ static int clip_w = 0, clip_h = 0;
 /* mouse edge state */
 static unsigned char prev_btn = 0;
 
+static void mark_dirty(void);   /* forward decl — defined after geometry */
+
+/* --- undo: snapshots of sheet (0x2000) + flags (0x100) ---
+ * ~264 KB static on the host; device builds shrink via -DUNDO_DEPTH=4.
+ * cur[] in undo_do/undo_redo is declared static (not on stack) to keep
+ * stack usage small on device targets — safe because the editor is
+ * single-threaded. */
+#ifndef UNDO_DEPTH
+#define UNDO_DEPTH 32
+#endif
+#define SNAP_SIZE  (0x2000 + 0x100)
+static uint8_t undo_buf[UNDO_DEPTH][SNAP_SIZE];
+static int undo_head = 0;   /* next write slot */
+static int undo_count = 0;  /* valid entries behind head */
+static int redo_count = 0;
+
+static void snap_capture(uint8_t *dst) {
+    memcpy(dst, p8_rom(), 0x2000);
+    memcpy(dst + 0x2000, p8_rom() + 0x3000, 0x100);
+}
+static void snap_restore(const uint8_t *src) {
+    memcpy(p8_rom(), src, 0x2000);
+    memcpy(p8_rom() + 0x3000, src + 0x2000, 0x100);
+}
+
+/* push BEFORE a mutating operation */
+static void undo_push(void) {
+    snap_capture(undo_buf[undo_head]);
+    undo_head = (undo_head + 1) % UNDO_DEPTH;
+    if (undo_count < UNDO_DEPTH) undo_count++;
+    redo_count = 0;
+}
+
+static void undo_do(void) {
+    if (undo_count == 0) return;
+    static uint8_t cur[SNAP_SIZE];
+    snap_capture(cur);
+    undo_head = (undo_head + UNDO_DEPTH - 1) % UNDO_DEPTH;
+    snap_restore(undo_buf[undo_head]);
+    memcpy(undo_buf[undo_head], cur, SNAP_SIZE);
+    undo_count--;
+    redo_count++;
+    mark_dirty();
+}
+
+static void undo_redo(void) {
+    if (redo_count == 0) return;
+    static uint8_t cur[SNAP_SIZE];
+    snap_capture(cur);
+    snap_restore(undo_buf[undo_head]);
+    memcpy(undo_buf[undo_head], cur, SNAP_SIZE);
+    undo_head = (undo_head + 1) % UNDO_DEPTH;
+    undo_count++;
+    redo_count--;
+    mark_dirty();
+}
+
 /* --- geometry helpers --- */
 #define CANVAS_X 8
 #define CANVAS_Y 12
@@ -158,6 +215,7 @@ static void gfx_ed_input(void) {
             clamp_view();
         }
     } else if (l_now && canvas_hit(mx, my, &sx, &sy)) {
+        if (l_fresh && (cur_tool == TOOL_PENCIL || cur_tool == TOOL_FILL)) undo_push();
         handle_canvas_press(sx, sy, l_fresh);
     } else if (l_fresh) {
         /* palette */
@@ -172,6 +230,7 @@ static void gfx_ed_input(void) {
         /* flags */
         if (my >= 54 && my <= 60 && mx >= 80 && mx < 80 + 8 * 6) {
             int f = (mx - 80) / 6;
+            undo_push();
             FLAGS(cur_spr) ^= (unsigned char)(1 << f);
             mark_dirty();
         }
@@ -207,7 +266,7 @@ static void gfx_ed_input(void) {
     int rw = sel_active ? sel_w : view_size();
     int rh = sel_active ? sel_h : view_size();
 
-    if (ctrl && ed_kp_once(K_C)) {              /* copy */
+    if (ctrl && ed_kp_once(K_C)) {              /* copy — no mutation, no push */
         clip_w = rw > 32 ? 32 : rw;
         clip_h = rh > 32 ? 32 : rh;
         sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
@@ -216,6 +275,7 @@ static void gfx_ed_input(void) {
         clip_w = rw > 32 ? 32 : rw;
         clip_h = rh > 32 ? 32 : rh;
         sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+        undo_push();
         for (int y = 0; y < clip_h; y++)
             for (int x = 0; x < clip_w; x++)
                 sheet_set(SHEET(), rx + x, ry + y, 0);
@@ -227,26 +287,31 @@ static void gfx_ed_input(void) {
        fire flip-y on subsequent repeat ticks. */
     if (ctrl && ed_kp_once(K_V)) {          /* paste at selection/view origin */
         if (clip_w > 0) {
+            undo_push();
             sheet_write_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
             mark_dirty();
         }
     } else if (!ctrl && ed_kp_once(K_V)) {  /* flip-y */
+        undo_push();
         sheet_flip_y(SHEET(), rx, ry, rw, rh);
         mark_dirty();
     }
 
-    if (!ctrl && ed_kp_once(K_F)) { sheet_flip_x(SHEET(), rx, ry, rw, rh); mark_dirty(); }
-    if (!ctrl && ed_kp_once(K_R)) { sheet_rot90 (SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp_once(K_F)) { undo_push(); sheet_flip_x(SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp_once(K_R)) { undo_push(); sheet_rot90 (SHEET(), rx, ry, rw, rh); mark_dirty(); }
 
     if (shift) {
-        if (ed_kp(K_LEFT))  { sheet_shift(SHEET(), rx, ry, rw, rh, -1, 0); mark_dirty(); }
-        if (ed_kp(K_RIGHT)) { sheet_shift(SHEET(), rx, ry, rw, rh,  1, 0); mark_dirty(); }
-        if (ed_kp(K_UP))    { sheet_shift(SHEET(), rx, ry, rw, rh, 0, -1); mark_dirty(); }
-        if (ed_kp(K_DOWN))  { sheet_shift(SHEET(), rx, ry, rw, rh, 0,  1); mark_dirty(); }
+        if (ed_kp(K_LEFT))  { undo_push(); sheet_shift(SHEET(), rx, ry, rw, rh, -1, 0); mark_dirty(); }
+        if (ed_kp(K_RIGHT)) { undo_push(); sheet_shift(SHEET(), rx, ry, rw, rh,  1, 0); mark_dirty(); }
+        if (ed_kp(K_UP))    { undo_push(); sheet_shift(SHEET(), rx, ry, rw, rh, 0, -1); mark_dirty(); }
+        if (ed_kp(K_DOWN))  { undo_push(); sheet_shift(SHEET(), rx, ry, rw, rh, 0,  1); mark_dirty(); }
     }
 
     if (ed_kp(K_Q)) set_sprite(cur_spr - 1);
     if (ed_kp(K_W)) set_sprite(cur_spr + 1);
+
+    if (ctrl && ed_kp_once(K_Z)) undo_do();
+    if (ctrl && ed_kp_once(K_Y)) undo_redo();
 
     prev_btn = btn;
 }
