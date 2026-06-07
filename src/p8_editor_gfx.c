@@ -43,6 +43,9 @@ static int  sel_x, sel_y, sel_w, sel_h;
 static bool sel_dragging = false;
 static int  drag_x0, drag_y0;
 
+/* pan anchor: screen coords + view snapshot at press */
+static int pan_mx0, pan_my0, pan_vx0, pan_vy0;
+
 /* clipboard — used from Task 7 onward; declared now for the struct layout */
 static uint8_t clip_px[32 * 32];
 static int clip_w = 0, clip_h = 0;
@@ -127,14 +130,6 @@ static void handle_canvas_press(int sx, int sy, bool fresh_press) {
             sel_active = true;
         }
         break;
-    case TOOL_PAN:
-        if (fresh_press) { drag_x0 = sx; drag_y0 = sy; }
-        else {
-            view_x -= (sx - drag_x0);
-            view_y -= (sy - drag_y0);
-            clamp_view();
-        }
-        break;
     }
 }
 
@@ -153,7 +148,17 @@ static void gfx_ed_input(void) {
     if (r_fresh && canvas_hit(mx, my, &sx, &sy))
         cur_color = sheet_get(SHEET(), sx, sy);
 
-    if (l_now && canvas_hit(mx, my, &sx, &sy)) {
+    if (l_now && cur_tool == TOOL_PAN && canvas_hit(mx, my, &sx, &sy)) {
+        if (l_fresh) {
+            pan_mx0 = mx; pan_my0 = my;
+            pan_vx0 = view_x; pan_vy0 = view_y;
+        } else {
+            int cp = cell_px();
+            view_x = pan_vx0 - (mx - pan_mx0) / cp;
+            view_y = pan_vy0 - (my - pan_my0) / cp;
+            clamp_view();
+        }
+    } else if (l_now && canvas_hit(mx, my, &sx, &sy)) {
         handle_canvas_press(sx, sy, l_fresh);
     } else if (l_fresh) {
         /* palette */
