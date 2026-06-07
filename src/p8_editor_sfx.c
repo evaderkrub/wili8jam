@@ -116,8 +116,7 @@ static void pitch_lane_edit(int mx, int my, bool erase) {
 static void vol_lane_edit(int mx, int my) {
     int col = mx / COL_W;
     if (col < 0 || col > 31) return;
-    int vol = (VOL_Y + VOL_H - 1 - my) / 2 + 1;       /* bottom row = 1 */
-    if (my >= VOL_Y + VOL_H - 2) vol = 0;             /* bottom 2px = 0 */
+    int vol = (VOL_Y + VOL_H - 1 - my) / 2;           /* 2px per step, bottom=0 */
     if (vol < 0) vol = 0;
     if (vol > 7) vol = 7;
     p8_note n = sfx_note_get(p8_rom(), cur_sfx, col);
