@@ -48,6 +48,8 @@ static void switch_tab(int tab) {
     if (modules[active_tab]->leave) modules[active_tab]->leave();
     active_tab = tab;
     if (modules[active_tab]->enter) modules[active_tab]->enter();
+    /* reset key-repeat so held keys don't fire into the new module */
+    memset(khold, 0, sizeof(khold));
 }
 
 static void draw_topbar(void) {

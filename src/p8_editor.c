@@ -401,9 +401,7 @@ static void colorize_line(const char *s, int len, uint8_t *colors,
 
         // Keywords
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
-            int start = i;
             bool found = false;
-            (void)start;
             for (int k = 0; lua_keywords[k].w; k++) {
                 if (syn_keyword(s, i, len, lua_keywords[k].w, lua_keywords[k].len)) {
                     for (int j = 0; j < lua_keywords[k].len; j++)
@@ -686,6 +684,7 @@ static bool load_file(const char *path) {
     snprintf(ed_path, sizeof(ed_path), "%s", path);
     cur_pos = cur_row = cur_col = scroll_y = scroll_x = want_col = 0;
     ed_dirty = false;
+    p8_editor_shell_set_dirty(false);
     cache_rebuild();
     return true;
 }
@@ -772,6 +771,7 @@ static void code_enter(void) {
 
 static void code_input(void) {
     bool ctrl = ed_ctrl_held();
+    bool alt = input_key(K_LALT) || input_key(K_RALT);
 
     // Ctrl+A: select all
     if (ctrl && ed_kp(K_A)) {
@@ -798,8 +798,9 @@ static void code_input(void) {
         clip_paste();
     }
 
-    // Arrow keys (with shift for selection)
-    if (ed_kp(K_LEFT)) {
+    // Arrow keys (with shift for selection; guarded so Alt+arrow tab-switching
+    // in the shell doesn't also move the cursor in the code editor)
+    if (!alt && ed_kp(K_LEFT)) {
         sel_update_before_move();
         if (cur_pos > 0) {
             cur_pos--;
@@ -807,7 +808,7 @@ static void code_input(void) {
             want_col = cur_col;
         }
     }
-    if (ed_kp(K_RIGHT)) {
+    if (!alt && ed_kp(K_RIGHT)) {
         sel_update_before_move();
         if (cur_pos < text_len) {
             cur_pos++;
@@ -815,7 +816,7 @@ static void code_input(void) {
             want_col = cur_col;
         }
     }
-    if (ed_kp(K_UP)) {
+    if (!alt && ed_kp(K_UP)) {
         sel_update_before_move();
         if (cur_row > 0) {
             cur_row--;
@@ -825,7 +826,7 @@ static void code_input(void) {
             sync_pos();
         }
     }
-    if (ed_kp(K_DOWN)) {
+    if (!alt && ed_kp(K_DOWN)) {
         sel_update_before_move();
         if (cur_row < line_cache_count - 1) {
             cur_row++;
