@@ -600,6 +600,16 @@ int p8_cart_load(lua_State *L, const char *path) {
         return -1;
     }
 
+    /* The freshly parsed assets become the cart ROM — the single source of
+       truth for run/reload/save until another cart is loaded. */
+    {
+        uint8_t *mem = p8_get_memory();
+        if (mem) {
+            memcpy(p8_rom(), mem, P8_ROM_SIZE);
+            p8_rom_set_loaded(true);
+        }
+    }
+
     // Free lua code — we only loaded data sections
     tlsf_free(cart_tlsf, lua_code);
 
@@ -661,6 +671,16 @@ int p8_cart_run(lua_State *L, const char *path) {
         return -1;
     }
 
+    /* The freshly parsed assets become the cart ROM — the single source of
+       truth for run/reload/save until another cart is loaded. */
+    {
+        uint8_t *mem = p8_get_memory();
+        if (mem) {
+            memcpy(p8_rom(), mem, P8_ROM_SIZE);
+            p8_rom_set_loaded(true);
+        }
+    }
+
     // Preprocess PICO-8 syntax
     size_t pp_len;
     char *pp_code = p8_preprocess(lua_code, lua_len, &pp_len);
@@ -720,13 +740,73 @@ int p8_cart_run(lua_State *L, const char *path) {
 }
 
 // ============================================================
+// p8_cart_run_rom — run from in-memory cart ROM + editor buffer
+// ============================================================
+
+int p8_cart_run_rom(lua_State *L) {
+    if (!p8_rom_loaded()) {
+        const char *path = p8_cart_get_path();
+        if (!path || !path[0]) return -1;
+        return p8_cart_run(L, path);
+    }
+    int ed_len = 0;
+    const char *ed_text = p8_editor_text(&ed_len);
+    if (!ed_text || ed_len == 0) {
+        const char *path = p8_cart_get_path();
+        if (!path || !path[0]) return -1;
+        return p8_cart_run(L, path);
+    }
+
+    p8_cleanup_globals(L);
+    p8_reset_draw_state();
+
+    uint8_t *mem = p8_get_memory();
+    if (!mem) return -1;
+    memset(mem, 0, 0x8000);
+    memcpy(mem, p8_rom(), P8_ROM_SIZE);
+
+    size_t pp_len;
+    char *pp_code = p8_preprocess(ed_text, (size_t)ed_len, &pp_len);
+    const char *code = pp_code ? pp_code : ed_text;
+    size_t code_len = pp_code ? pp_len : (size_t)ed_len;
+
+    char chunkname[256];
+    snprintf(chunkname, sizeof(chunkname), "@%s", p8_cart_get_path());
+    int status = luaL_loadbuffer(L, code, code_len, chunkname);
+    if (pp_code) tlsf_free(cart_tlsf, pp_code);
+    if (status != LUA_OK) {
+        const char *err = lua_tostring(L, -1);
+        if (err) {
+            printf("ERROR: %s\n", err);
+            p8_console_printf("error: %s\n", err);
+            p8_console_draw(); gfx_flip();
+        }
+        lua_pop(L, 1);
+        return -1;
+    }
+    status = lua_pcall(L, 0, 0, 0);
+    if (status != LUA_OK) {
+        const char *err = lua_tostring(L, -1);
+        if (err) {
+            printf("ERROR: %s\n", err);
+            p8_console_printf("error: %s\n", err);
+            p8_console_draw(); gfx_flip();
+        }
+        lua_pop(L, 1);
+        return -1;
+    }
+    if (has_global_func(L, "_update") || has_global_func(L, "_update60") ||
+        has_global_func(L, "_draw") || has_global_func(L, "_init")) {
+        p8_cart_gameloop(L);
+    }
+    return 0;
+}
+
+// ============================================================
 // reload() — re-read cart data from SD
 // ============================================================
 
 int p8_cart_reload(int dest, int src, int len, const char *filename) {
-    const char *path = (filename && *filename) ? filename : current_cart_path;
-    if (!path || !*path) return -1;
-
     uint8_t *mem = p8_get_memory();
     if (!mem) return -1;
 
@@ -735,50 +815,69 @@ int p8_cart_reload(int dest, int src, int len, const char *filename) {
     if (src < 0) src = 0;
     if (len <= 0) return 0;
     if (dest + len > 0x8000) len = 0x8000 - dest;
-    if (src + len > 0x8000) len = 0x8000 - src;
     if (len <= 0) return 0;
 
-    // Pause audio during SD access (PSRAM/SPI bus contention)
-    audio_pause();
+    if (filename && *filename) {
+        /* explicit external cart: file-based path — read, parse, range-copy */
+        const char *path = filename;
 
-    // Read the .p8 file from SD
-    size_t file_len;
-    char *file_data = cart_read_file(path, &file_len);
-    if (!file_data) {
-        audio_resume();
-        return -1;
-    }
+        /* Clamp src to 0x8000 (file-based: full virtual memory range) */
+        if (src + len > 0x8000) len = 0x8000 - src;
+        if (len <= 0) return 0;
 
-    // Save current virtual memory
-    uint8_t *saved = (uint8_t *)tlsf_malloc(cart_tlsf, 0x8000);
-    if (!saved) {
+        // Pause audio during SD access (PSRAM/SPI bus contention)
+        audio_pause();
+
+        // Read the .p8 file from SD
+        size_t file_len;
+        char *file_data = cart_read_file(path, &file_len);
+        if (!file_data) {
+            audio_resume();
+            return -1;
+        }
+
+        // Save current virtual memory
+        uint8_t *saved = (uint8_t *)tlsf_malloc(cart_tlsf, 0x8000);
+        if (!saved) {
+            tlsf_free(cart_tlsf, file_data);
+            audio_resume();
+            return -1;
+        }
+        memcpy(saved, mem, 0x8000);
+
+        // Parse the cart into virtual memory (gives us fresh cart data).
+        // PNG carts MUST go through the PNG loader — running the text-section
+        // parser over raw PNG bytes reads wild memory.
+        size_t lua_len;
+        char *lua_code;
+        if (is_p8png(path)) {
+            lua_code = p8_png_load((const uint8_t *)file_data, file_len, &lua_len);
+        } else {
+            lua_code = p8_cart_parse(file_data, file_len, &lua_len);
+        }
         tlsf_free(cart_tlsf, file_data);
+        if (lua_code) tlsf_free(cart_tlsf, lua_code); // don't need lua code
+
+        // Copy the requested range from fresh data to saved buffer
+        memcpy(saved + dest, mem + src, len);
+
+        // Restore everything (with the reloaded range applied)
+        memcpy(mem, saved, 0x8000);
+        tlsf_free(cart_tlsf, saved);
+
         audio_resume();
-        return -1;
+        return 0;
     }
-    memcpy(saved, mem, 0x8000);
 
-    // Parse the cart into virtual memory (gives us fresh cart data).
-    // PNG carts MUST go through the PNG loader — running the text-section
-    // parser over raw PNG bytes reads wild memory.
-    size_t lua_len;
-    char *lua_code;
-    if (is_p8png(path)) {
-        lua_code = p8_png_load((const uint8_t *)file_data, file_len, &lua_len);
-    } else {
-        lua_code = p8_cart_parse(file_data, file_len, &lua_len);
-    }
-    tlsf_free(cart_tlsf, file_data);
-    if (lua_code) tlsf_free(cart_tlsf, lua_code); // don't need lua code
+    /* default: restore from the in-memory cart ROM */
+    if (!p8_rom_loaded()) return -1;
 
-    // Copy the requested range from fresh data to saved buffer
-    memcpy(saved + dest, mem + src, len);
+    /* Clamp src to P8_ROM_SIZE (ROM only holds asset sections) */
+    if (src >= P8_ROM_SIZE) return 0;
+    if (src + len > P8_ROM_SIZE) len = P8_ROM_SIZE - src;
+    if (len <= 0) return 0;
 
-    // Restore everything (with the reloaded range applied)
-    memcpy(mem, saved, 0x8000);
-    tlsf_free(cart_tlsf, saved);
-
-    audio_resume();
+    memcpy(mem + dest, p8_rom() + src, (size_t)len);
     return 0;
 }
 
@@ -1079,9 +1178,31 @@ static int p8_reset(lua_State *L) {
 }
 
 static int p8_run_cmd(lua_State *L) {
-    if (current_cart_path[0] != '\0') {
-        p8_cart_run(L, current_cart_path);
+    if (lua_type(L, 1) == LUA_TSTRING) {
+        /* run("cart.p8") — explicit filename, use file-based path */
+        const char *arg = lua_tostring(L, 1);
+        char fullpath[256];
+        FILINFO fno;
+        const char *prefixes[] = { "/", "/carts/" };
+        const char *suffixes[] = { "", ".p8", ".p8.png" };
+        for (int p = 0; p < 2; p++) {
+            for (int s = 0; s < 3; s++) {
+                if (arg[0] == '/')
+                    snprintf(fullpath, sizeof(fullpath), "%s%s", arg, suffixes[s]);
+                else
+                    snprintf(fullpath, sizeof(fullpath), "%s%s%s", prefixes[p], arg, suffixes[s]);
+                if (f_stat(fullpath, &fno) == FR_OK) {
+                    p8_cart_run(L, fullpath);
+                    return 0;
+                }
+            }
+        }
+        p8_console_printf("error: cart not found: %s\n", arg);
+        p8_console_draw(); gfx_flip();
+        return 0;
     }
+    /* run() with no argument — use in-memory ROM + editor buffer */
+    p8_cart_run_rom(L);
     return 0;
 }
 

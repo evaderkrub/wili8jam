@@ -35,6 +35,12 @@ int p8_cart_run(lua_State *L, const char *path);
 // Returns when the cart calls stop() or encounters an error.
 void p8_cart_gameloop(lua_State *L);
 
+// Run the in-memory cart: copy the cart ROM into PICO-8 RAM and execute the
+// editor's text buffer (falls back to the last loaded file if the editor is
+// empty). Used by the REPL `run` so unsaved sprite/code edits are live.
+// Returns 0 on success, nonzero on error.
+int p8_cart_run_rom(lua_State *L);
+
 // Resume a stopped game loop without calling _init().
 void p8_cart_gameloop_resume(lua_State *L);
 

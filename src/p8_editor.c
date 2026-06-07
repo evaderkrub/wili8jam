@@ -1049,6 +1049,11 @@ void p8_editor_enter(void) {
     // Note: buffers are NOT freed — state persists for re-entry
 }
 
+const char *p8_editor_text(int *len) {
+    if (len) *len = text ? text_len : 0;
+    return text;
+}
+
 bool p8_editor_load(const char *path) {
     if (!ensure_allocated()) return false;
     return load_file(path);
