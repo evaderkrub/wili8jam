@@ -263,6 +263,7 @@ static void map_input(void) {
         mark_dirty();
     }
 
+    if (!l_now) { sel_dragging = false; blk_dragging = false; }
     prev_btn = btn;
 }
 
