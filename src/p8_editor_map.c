@@ -55,6 +55,9 @@ static int  blk_w = 1, blk_h = 1;
 static bool blk_dragging = false;
 static int  blk_anchor = 0;                 /* sprite index of drag start */
 
+/* undo draw stroke flag (Task 7): push once per continuous mouse drag */
+static bool draw_stroke = false;
+
 static void clamp_view(void) {
     if (view_col < 0) view_col = 0;
     if (view_col > 128 - VIEW_COLS) view_col = 128 - VIEW_COLS;
@@ -63,13 +66,50 @@ static void clamp_view(void) {
 }
 static void mark_dirty(void) { p8_editor_shell_set_dirty(true); }
 
+#ifndef MAP_UNDO_DEPTH
+#define MAP_UNDO_DEPTH 32
+#endif
+#define MAP_SNAP 0x2000          /* 0x1000-0x2FFF, covers rows 0-63 */
+static uint8_t m_undo[MAP_UNDO_DEPTH][MAP_SNAP];
+static int m_head = 0, m_count = 0, m_redo = 0;
+
+static void m_cap(uint8_t *d) { memcpy(d, p8_rom() + 0x1000, MAP_SNAP); }
+static void m_res(const uint8_t *s) { memcpy(p8_rom() + 0x1000, s, MAP_SNAP); }
+
+static void map_undo_push(void) {
+    m_cap(m_undo[m_head]);
+    m_head = (m_head + 1) % MAP_UNDO_DEPTH;
+    if (m_count < MAP_UNDO_DEPTH) m_count++;
+    m_redo = 0;
+}
+static void map_undo_do(void) {
+    if (m_count == 0) return;
+    static uint8_t cur[MAP_SNAP];
+    m_cap(cur);
+    m_head = (m_head + MAP_UNDO_DEPTH - 1) % MAP_UNDO_DEPTH;
+    m_res(m_undo[m_head]);
+    memcpy(m_undo[m_head], cur, MAP_SNAP);
+    m_count--; m_redo++;
+    mark_dirty();
+}
+static void map_undo_redo(void) {
+    if (m_redo == 0) return;
+    static uint8_t cur[MAP_SNAP];
+    m_cap(cur);
+    m_res(m_undo[m_head]);
+    memcpy(m_undo[m_head], cur, MAP_SNAP);
+    m_head = (m_head + 1) % MAP_UNDO_DEPTH;
+    m_count++; m_redo--;
+    mark_dirty();
+}
+
 void p8_editor_map_reset(void) {
     view_col = view_row = 0;
     cur_tile = 0; tool = TOOL_DRAW; sheet_page = 0; overview = false;
     sel_active = sel_dragging = false; sel_w = sel_h = 0;
     clip_full = false; clip_w = clip_h = 0;
     blk_w = blk_h = 1; blk_dragging = false;
-    /* undo cleared in Task 7 */
+    m_count = m_redo = m_head = 0;
 }
 
 static void map_enter(void) { prev_btn = input_mouse_buttons(); }
@@ -227,8 +267,10 @@ static void map_input(void) {
     /* viewport tools */
     if (my >= VIEW_Y && my < VIEW_Y1) {
         if (tool == TOOL_DRAW) {
-            if (l_now)      paint_at(mx, my, false);
-            else if (r_now) paint_at(mx, my, true);
+            if (l_now || r_now) {
+                if (!draw_stroke) { map_undo_push(); draw_stroke = true; }
+                paint_at(mx, my, r_now && !l_now);
+            }
         } else if (tool == TOOL_PAN) {
             if (l_fresh) { pan_mx = mx; pan_my = my; pan_vc = view_col; pan_vr = view_row; }
             else if (l_now) {
@@ -240,6 +282,7 @@ static void map_input(void) {
         else if (tool == TOOL_FILL) {
             if (l_fresh) {
                 int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
+                map_undo_push();
                 map_fill(p8_rom(), c, r, cur_tile);
                 mark_dirty();
             }
@@ -259,6 +302,7 @@ static void map_input(void) {
                 int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
                 /* the picker block is a w x h run of sprite indices starting
                    at cur_tile, laid out row-major in the sheet (16/row) */
+                map_undo_push();
                 for (int y = 0; y < blk_h; y++)
                     for (int x = 0; x < blk_w; x++)
                         map_set(p8_rom(), c + x, r + y, cur_tile + y * 16 + x);
@@ -288,17 +332,22 @@ static void map_input(void) {
         clip_w = sel_w; clip_h = sel_h;
         map_read_region(p8_rom(), sel_c, sel_r, sel_w, sel_h, clip);
         clip_full = true;
+        map_undo_push();
         for (int y = 0; y < sel_h; y++)
             for (int x = 0; x < sel_w; x++)
                 map_set(p8_rom(), sel_c + x, sel_r + y, 0);
         mark_dirty();
     }
     if (ctrl && ed_kp_once(K_V) && clip_full) {
+        map_undo_push();
         map_write_region(p8_rom(), cur_cx, cur_cy, clip_w, clip_h, clip);
         mark_dirty();
     }
+    if (ctrl && ed_kp(K_Z)) map_undo_do();
+    if (ctrl && ed_kp(K_Y)) map_undo_redo();
 
     if (!l_now) { sel_dragging = false; blk_dragging = false; }
+    if (!l_now && !r_now) draw_stroke = false;
     prev_btn = btn;
 }
 
