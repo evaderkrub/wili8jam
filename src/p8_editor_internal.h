@@ -44,6 +44,9 @@ typedef struct {
 
 /* Key-repeat helper shared by modules (state lives in the shell). */
 bool ed_kp(unsigned char keycode);
+/* Like ed_kp but fires ONLY on the initial press — no auto-repeat.
+   Use for one-shot operations (transforms, clipboard). */
+bool ed_kp_once(unsigned char keycode);
 bool ed_ctrl_held(void);
 bool ed_shift_held(void);
 

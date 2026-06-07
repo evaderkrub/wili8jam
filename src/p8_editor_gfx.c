@@ -207,12 +207,12 @@ static void gfx_ed_input(void) {
     int rw = sel_active ? sel_w : view_size();
     int rh = sel_active ? sel_h : view_size();
 
-    if (ctrl && ed_kp(K_C)) {              /* copy */
+    if (ctrl && ed_kp_once(K_C)) {              /* copy */
         clip_w = rw > 32 ? 32 : rw;
         clip_h = rh > 32 ? 32 : rh;
         sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
     }
-    if (ctrl && ed_kp(K_X)) {              /* cut = copy + clear */
+    if (ctrl && ed_kp_once(K_X)) {              /* cut = copy + clear */
         clip_w = rw > 32 ? 32 : rw;
         clip_h = rh > 32 ? 32 : rh;
         sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
@@ -221,14 +221,22 @@ static void gfx_ed_input(void) {
                 sheet_set(SHEET(), rx + x, ry + y, 0);
         mark_dirty();
     }
-    if (ctrl && ed_kp(K_V) && clip_w > 0) { /* paste at selection/view origin */
-        sheet_write_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+    /* K_V is dual-bound: Ctrl+V = paste, plain V = flip-y.
+       The if/else-if ensures exactly one branch consumes khold[K_V] per frame,
+       preventing the modifier-race where releasing Ctrl while holding V would
+       fire flip-y on subsequent repeat ticks. */
+    if (ctrl && ed_kp_once(K_V)) {          /* paste at selection/view origin */
+        if (clip_w > 0) {
+            sheet_write_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+            mark_dirty();
+        }
+    } else if (!ctrl && ed_kp_once(K_V)) {  /* flip-y */
+        sheet_flip_y(SHEET(), rx, ry, rw, rh);
         mark_dirty();
     }
 
-    if (!ctrl && ed_kp(K_F)) { sheet_flip_x(SHEET(), rx, ry, rw, rh); mark_dirty(); }
-    if (!ctrl && ed_kp(K_V)) { sheet_flip_y(SHEET(), rx, ry, rw, rh); mark_dirty(); }
-    if (!ctrl && ed_kp(K_R)) { sheet_rot90 (SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp_once(K_F)) { sheet_flip_x(SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp_once(K_R)) { sheet_rot90 (SHEET(), rx, ry, rw, rh); mark_dirty(); }
 
     if (shift) {
         if (ed_kp(K_LEFT))  { sheet_shift(SHEET(), rx, ry, rw, rh, -1, 0); mark_dirty(); }

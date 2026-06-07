@@ -26,6 +26,11 @@ bool ed_kp(unsigned char kc) {
     if (khold[kc] < 15) return false;
     return ((khold[kc] - 15) % 3 == 0);
 }
+bool ed_kp_once(unsigned char kc) {
+    if (!input_key(kc)) { khold[kc] = 0; return false; }
+    if (khold[kc] < 255) khold[kc]++;
+    return khold[kc] == 1;
+}
 bool ed_ctrl_held(void)  { return input_key(K_LCTRL) || input_key(K_RCTRL); }
 bool ed_shift_held(void) { return input_key(K_LSHIFT) || input_key(K_RSHIFT); }
 
