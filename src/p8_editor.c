@@ -9,6 +9,8 @@
  */
 
 #include "p8_editor.h"
+#include "p8_editor_internal.h"
+#include "p8_editor_shell.h"
 #include "p8_cart.h"
 #include "p8_console.h"
 #include "p8_rom.h"
@@ -40,27 +42,6 @@
 // Line cache
 #define LINE_CACHE_MAX 8192
 
-// HID keycodes
-#define K_ESC    0x29
-#define K_TAB    0x2B
-#define K_DEL    0x4C
-#define K_RIGHT  0x4F
-#define K_LEFT   0x50
-#define K_DOWN   0x51
-#define K_UP     0x52
-#define K_HOME   0x4A
-#define K_END    0x4D
-#define K_PGUP   0x4B
-#define K_PGDN   0x4E
-#define K_LCTRL  0xE0
-#define K_RCTRL  0xE4
-#define K_LSHIFT 0xE1
-#define K_RSHIFT 0xE5
-#define K_C      0x06
-#define K_V      0x19
-#define K_X      0x1B
-#define K_A      0x04
-
 static tlsf_t ed_tlsf;
 
 // Persistent state — survives across editor open/close cycles
@@ -87,8 +68,7 @@ static int want_col;    // desired column for vertical movement
 static char ed_path[256];
 static bool ed_dirty;
 
-// Key repeat
-static uint8_t khold[256];
+// Blink counter (used by draw)
 static int blink_ctr;
 
 // Selection state
@@ -99,18 +79,6 @@ static bool sel_active;    // true if a selection exists
 static char *clipboard;
 static int clip_len;
 static int clip_cap;
-
-// ============================================================
-// Key repeat helper
-// ============================================================
-
-static bool kp(uint8_t kc) {
-    if (!input_key(kc)) { khold[kc] = 0; return false; }
-    if (khold[kc] < 255) khold[kc]++;
-    if (khold[kc] == 1) return true;        // initial press
-    if (khold[kc] < 15) return false;        // delay
-    return ((khold[kc] - 15) % 3 == 0);     // repeat
-}
 
 // ============================================================
 // Line cache — rebuilt after each text edit
@@ -179,6 +147,7 @@ static void ins_ch(char c) {
     text[cur_pos++] = c;
     text_len++;
     ed_dirty = true;
+    p8_editor_shell_set_dirty(true);
     cache_rebuild();
     sync_rowcol();
     want_col = cur_col;
@@ -190,6 +159,7 @@ static void del_back(void) {
     memmove(text + cur_pos, text + cur_pos + 1, text_len - cur_pos - 1);
     text_len--;
     ed_dirty = true;
+    p8_editor_shell_set_dirty(true);
     cache_rebuild();
     sync_rowcol();
     want_col = cur_col;
@@ -200,20 +170,13 @@ static void del_fwd(void) {
     memmove(text + cur_pos, text + cur_pos + 1, text_len - cur_pos - 1);
     text_len--;
     ed_dirty = true;
+    p8_editor_shell_set_dirty(true);
     cache_rebuild();
 }
 
 // ============================================================
 // Selection helpers
 // ============================================================
-
-static inline bool ctrl_held(void) {
-    return input_key(K_LCTRL) || input_key(K_RCTRL);
-}
-
-static inline bool shift_held(void) {
-    return input_key(K_LSHIFT) || input_key(K_RSHIFT);
-}
 
 static void sel_get(int *start, int *end) {
     if (!sel_active) { *start = *end = cur_pos; return; }
@@ -223,7 +186,7 @@ static void sel_get(int *start, int *end) {
 
 // Begin or extend selection on shift; deselect otherwise
 static void sel_update_before_move(void) {
-    if (shift_held()) {
+    if (ed_shift_held()) {
         if (!sel_active) { sel_anchor = cur_pos; sel_active = true; }
     } else {
         sel_active = false;
@@ -241,6 +204,7 @@ static void sel_delete(void) {
     cur_pos = s;
     sel_active = false;
     ed_dirty = true;
+    p8_editor_shell_set_dirty(true);
     cache_rebuild();
     sync_rowcol();
     want_col = cur_col;
@@ -274,6 +238,7 @@ static void clip_paste(void) {
     text_len += clip_len;
     cur_pos += clip_len;
     ed_dirty = true;
+    p8_editor_shell_set_dirty(true);
     cache_rebuild();
     sync_rowcol();
     want_col = cur_col;
@@ -438,6 +403,7 @@ static void colorize_line(const char *s, int len, uint8_t *colors,
         if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_') {
             int start = i;
             bool found = false;
+            (void)start;
             for (int k = 0; lua_keywords[k].w; k++) {
                 if (syn_keyword(s, i, len, lua_keywords[k].w, lua_keywords[k].len)) {
                     for (int j = 0; j < lua_keywords[k].len; j++)
@@ -473,24 +439,6 @@ static int hl_long_level = 0;
 
 static void draw(void) {
     gfx_cls(1); // dark blue
-
-    // --- Header bar ---
-    gfx_rectfill(0, 0, 127, 5, 2);
-
-    const char *name = ed_path;
-    const char *sl = strrchr(ed_path, '/');
-    if (sl) name = sl + 1;
-    if (!name[0]) name = "[new]";
-
-    char hdr[34];
-    snprintf(hdr, sizeof(hdr), "%s%s", name, ed_dirty ? "*" : "");
-    gfx_print_w(hdr, 1, 0, 7, CHAR_W);
-
-    // Line:col on right side
-    char pos_str[16];
-    snprintf(pos_str, sizeof(pos_str), "%d:%d", cur_row + 1, cur_col + 1);
-    int pw = (int)strlen(pos_str) * CHAR_W;
-    gfx_print_w(pos_str, 128 - pw - 1, 0, 6, CHAR_W);
 
     // --- Code area with syntax highlighting ---
     // Determine multiline comment state at the scroll position.
@@ -621,7 +569,10 @@ static void draw(void) {
     gfx_rectfill(0, 121, 127, 127, 2);
     gfx_print_w("esc:terminal", 1, STATUS_Y, 6, CHAR_W);
 
-    gfx_flip();
+    // Line:col on the right of the status bar
+    char pos_str[16];
+    snprintf(pos_str, sizeof(pos_str), "%d:%d", cur_row + 1, cur_col + 1);
+    gfx_print_w(pos_str, 128 - (int)strlen(pos_str) * 4 - 1, 122, 6, 4);
 }
 
 // ============================================================
@@ -656,7 +607,7 @@ static bool load_file(const char *path) {
         tmp[br] = '\0';
     }
 
-    // Detect .p8 format (also matches .p8.png after stripping .png)
+    // Detect .p8 format (.p8.png paths are treated the same; the cart loader never hands us PNG binary)
     size_t plen = strlen(path);
     bool is_p8 = (plen >= 3 && strcmp(path + plen - 3, ".p8") == 0) ||
                  (plen >= 7 && strcmp(path + plen - 7, ".p8.png") == 0);
@@ -764,6 +715,7 @@ static bool save_file(void) {
     if (res != FR_OK || bw != (UINT)n) return false;
 
     ed_dirty = false;
+    p8_editor_shell_set_dirty(false);
     return true;
 }
 
@@ -799,14 +751,10 @@ static bool ensure_allocated(void) {
 }
 
 // ============================================================
-// Public API
+// Module interface (code editor as p8_ed_module)
 // ============================================================
 
-void p8_editor_init(tlsf_t tlsf) {
-    ed_tlsf = tlsf;
-}
-
-void p8_editor_enter(void) {
+static void code_enter(void) {
     if (!ensure_allocated()) return;
 
     // If editor buffer is empty and a cart is loaded, auto-load its code
@@ -816,150 +764,152 @@ void p8_editor_enter(void) {
             load_file(cart);
     }
 
-    input_flush();
-    memset(khold, 0, sizeof(khold));
     blink_ctr = 0;
     sel_active = false;
 
-    // Wait for ESC release (debounce from REPL toggle)
-    while (input_key(K_ESC)) { tuh_task(); input_update(); sleep_ms(10); }
-
     printf("editor: %s (%d bytes)\n", ed_path[0] ? ed_path : "[new]", text_len);
+}
 
-    // ====== Main editor loop ======
-    while (true) {
-        tuh_task();
-        input_update();
+static void code_input(void) {
+    bool ctrl = ed_ctrl_held();
 
-        // ESC: return to REPL (keep state)
-        if (kp(K_ESC)) break;
+    // Ctrl+A: select all
+    if (ctrl && ed_kp(K_A)) {
+        sel_anchor = 0;
+        cur_pos = text_len;
+        sel_active = true;
+        sync_rowcol();
+        want_col = cur_col;
+    }
 
-        bool ctrl = ctrl_held();
+    // Ctrl+C: copy
+    if (ctrl && ed_kp(K_C)) {
+        clip_copy();
+    }
 
-        // Ctrl+A: select all
-        if (ctrl && kp(K_A)) {
-            sel_anchor = 0;
-            cur_pos = text_len;
-            sel_active = true;
+    // Ctrl+X: cut
+    if (ctrl && ed_kp(K_X)) {
+        clip_copy();
+        sel_delete();
+    }
+
+    // Ctrl+V: paste
+    if (ctrl && ed_kp(K_V)) {
+        clip_paste();
+    }
+
+    // Arrow keys (with shift for selection)
+    if (ed_kp(K_LEFT)) {
+        sel_update_before_move();
+        if (cur_pos > 0) {
+            cur_pos--;
             sync_rowcol();
             want_col = cur_col;
         }
-
-        // Ctrl+C: copy
-        if (ctrl && kp(K_C)) {
-            clip_copy();
+    }
+    if (ed_kp(K_RIGHT)) {
+        sel_update_before_move();
+        if (cur_pos < text_len) {
+            cur_pos++;
+            sync_rowcol();
+            want_col = cur_col;
         }
-
-        // Ctrl+X: cut
-        if (ctrl && kp(K_X)) {
-            clip_copy();
-            sel_delete();
-        }
-
-        // Ctrl+V: paste
-        if (ctrl && kp(K_V)) {
-            clip_paste();
-        }
-
-        // Arrow keys (with shift for selection)
-        if (kp(K_LEFT)) {
-            sel_update_before_move();
-            if (cur_pos > 0) {
-                cur_pos--;
-                sync_rowcol();
-                want_col = cur_col;
-            }
-        }
-        if (kp(K_RIGHT)) {
-            sel_update_before_move();
-            if (cur_pos < text_len) {
-                cur_pos++;
-                sync_rowcol();
-                want_col = cur_col;
-            }
-        }
-        if (kp(K_UP)) {
-            sel_update_before_move();
-            if (cur_row > 0) {
-                cur_row--;
-                cur_col = want_col;
-                int ll = lc_len(cur_row);
-                if (cur_col > ll) cur_col = ll;
-                sync_pos();
-            }
-        }
-        if (kp(K_DOWN)) {
-            sel_update_before_move();
-            if (cur_row < line_cache_count - 1) {
-                cur_row++;
-                cur_col = want_col;
-                int ll = lc_len(cur_row);
-                if (cur_col > ll) cur_col = ll;
-                sync_pos();
-            }
-        }
-
-        // Home / End (with shift for selection)
-        if (kp(K_HOME)) { sel_update_before_move(); cur_col = 0; sync_pos(); want_col = 0; }
-        if (kp(K_END))  { sel_update_before_move(); cur_col = lc_len(cur_row); sync_pos(); want_col = cur_col; }
-
-        // Page Up / Down (with shift for selection)
-        if (kp(K_PGUP)) {
-            sel_update_before_move();
-            cur_row -= VIS_ROWS;
-            if (cur_row < 0) cur_row = 0;
+    }
+    if (ed_kp(K_UP)) {
+        sel_update_before_move();
+        if (cur_row > 0) {
+            cur_row--;
             cur_col = want_col;
             int ll = lc_len(cur_row);
             if (cur_col > ll) cur_col = ll;
             sync_pos();
         }
-        if (kp(K_PGDN)) {
-            sel_update_before_move();
-            cur_row += VIS_ROWS;
-            if (cur_row >= line_cache_count) cur_row = line_cache_count - 1;
+    }
+    if (ed_kp(K_DOWN)) {
+        sel_update_before_move();
+        if (cur_row < line_cache_count - 1) {
+            cur_row++;
             cur_col = want_col;
             int ll = lc_len(cur_row);
             if (cur_col > ll) cur_col = ll;
             sync_pos();
         }
-
-        // Tab: insert 2 spaces (replaces selection)
-        if (kp(K_TAB)) {
-            if (sel_active) sel_delete();
-            ins_ch(' ');
-            ins_ch(' ');
-        }
-
-        // Delete (forward) — deletes selection if active
-        if (kp(K_DEL)) {
-            if (sel_active) sel_delete();
-            else del_fwd();
-        }
-
-        // Character input from keyboard buffer (printable, enter, backspace)
-        int ch;
-        while ((ch = input_getchar()) >= 0) {
-            if (ch == '\n') {
-                if (sel_active) sel_delete();
-                ins_ch('\n');
-            } else if (ch == '\b') {
-                if (sel_active) sel_delete();
-                else del_back();
-            } else if ((ch >= 32 && ch < 127) || ch >= 128) {
-                if (sel_active) sel_delete();
-                ins_ch((char)ch);
-            }
-        }
-
-        ensure_visible();
-        draw();
-        sleep_ms(16); // ~60fps
     }
 
-    input_flush();
-    printf("editor closed\n");
-    // Note: buffers are NOT freed — state persists for re-entry
+    // Home / End (with shift for selection)
+    if (ed_kp(K_HOME)) { sel_update_before_move(); cur_col = 0; sync_pos(); want_col = 0; }
+    if (ed_kp(K_END))  { sel_update_before_move(); cur_col = lc_len(cur_row); sync_pos(); want_col = cur_col; }
+
+    // Page Up / Down (with shift for selection)
+    if (ed_kp(K_PGUP)) {
+        sel_update_before_move();
+        cur_row -= VIS_ROWS;
+        if (cur_row < 0) cur_row = 0;
+        cur_col = want_col;
+        int ll = lc_len(cur_row);
+        if (cur_col > ll) cur_col = ll;
+        sync_pos();
+    }
+    if (ed_kp(K_PGDN)) {
+        sel_update_before_move();
+        cur_row += VIS_ROWS;
+        if (cur_row >= line_cache_count) cur_row = line_cache_count - 1;
+        cur_col = want_col;
+        int ll = lc_len(cur_row);
+        if (cur_col > ll) cur_col = ll;
+        sync_pos();
+    }
+
+    // Tab: insert 2 spaces (replaces selection)
+    if (ed_kp(K_TAB)) {
+        if (sel_active) sel_delete();
+        ins_ch(' ');
+        ins_ch(' ');
+    }
+
+    // Delete (forward) — deletes selection if active
+    if (ed_kp(K_DEL)) {
+        if (sel_active) sel_delete();
+        else del_fwd();
+    }
+
+    // Character input from keyboard buffer (printable, enter, backspace)
+    int ch;
+    while ((ch = input_getchar()) >= 0) {
+        if (ch == '\n') {
+            if (sel_active) sel_delete();
+            ins_ch('\n');
+        } else if (ch == '\b') {
+            if (sel_active) sel_delete();
+            else del_back();
+        } else if ((ch >= 32 && ch < 127) || ch >= 128) {
+            if (sel_active) sel_delete();
+            ins_ch((char)ch);
+        }
+    }
+
+    ensure_visible();
 }
+
+static const p8_ed_module code_module = {
+    .enter        = code_enter,
+    .leave        = NULL,
+    .handle_input = code_input,
+    .draw         = draw,
+};
+
+const p8_ed_module *p8_editor_code_module(void) { return &code_module; }
+
+// ============================================================
+// Public API
+// ============================================================
+
+void p8_editor_init(tlsf_t tlsf) {
+    ed_tlsf = tlsf;
+}
+
+/* Compatibility wrapper: enter the shell on the code tab. */
+void p8_editor_enter(void) { p8_editor_shell_enter(ED_TAB_CODE); }
 
 const char *p8_editor_text(int *len) {
     if (len) *len = text ? text_len : 0;
@@ -1001,21 +951,6 @@ bool p8_editor_save(const char *path) {
 // Lua bindings
 // ============================================================
 
-// edit([path]) — load file (if given) and enter editor
-static int lua_edit(lua_State *L) {
-    const char *path = luaL_optstring(L, 1, "");
-
-    if (path[0] != '\0')
-        p8_editor_load(path);
-
-    p8_editor_enter();
-
-    // Restore console display after editor exits
-    p8_console_draw();
-    gfx_flip();
-    return 0;
-}
-
 // save([path]) — save editor buffer to SD card
 static int lua_save(lua_State *L) {
     const char *path = luaL_optstring(L, 1, "");
@@ -1038,6 +973,5 @@ static int lua_save(lua_State *L) {
 }
 
 void p8_editor_register(lua_State *L) {
-    lua_register(L, "edit", lua_edit);
     lua_register(L, "save", lua_save);
 }
