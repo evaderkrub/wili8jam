@@ -31,6 +31,24 @@ static bool tracker_mode = false;   /* Task 4 flips this */
 static bool playing   = false;
 static unsigned char prev_btn = 0;
 
+/* tracker cursor */
+static int trk_row = 0;     /* 0-31 */
+static int trk_col = 0;     /* 0=note 1=wave 2=vol 3=fx */
+
+static const char *note_names[12] =
+    { "c ", "c#", "d ", "d#", "e ", "f ", "f#", "g ", "g#", "a ", "a#", "b " };
+
+/* piano keys: HID code -> semitone offset from C at cur_oct */
+typedef struct { unsigned char key; int semi; } piano_key;
+static const piano_key piano[] = {
+    { K_Z, 0 },  { K_S, 1 },  { K_X, 2 },  { K_D, 3 },  { K_C, 4 },
+    { K_V, 5 },  { K_G, 6 },  { K_B, 7 },  { K_H, 8 },  { K_N, 9 },
+    { K_J, 10 }, { K_M, 11 },
+    { K_Q, 12 }, { K_2, 13 }, { K_W, 14 }, { K_3, 15 }, { K_E, 16 },
+    { K_R, 17 }, { K_5, 18 }, { K_T, 19 }, { K_6, 20 }, { K_Y, 21 },
+    { K_7, 22 }, { K_U, 23 },
+};
+
 /* waveform -> PICO-8 color (spec table) */
 static const uint8_t wave_color[8] = { 12, 9, 10, 11, 14, 15, 8, 13 };
 
@@ -77,6 +95,8 @@ void p8_editor_sfx_reset(void) {
     cur_fx = 0;
     cur_oct = 2;
     tracker_mode = false;
+    trk_row = 0;
+    trk_col = 0;
     /* undo ring cleared in Task 5 */
 }
 
@@ -185,20 +205,86 @@ static void sfx_input(void) {
         /* volume lane */
         if (l_now && my >= VOL_Y && my < VOL_Y + VOL_H)
             vol_lane_edit(mx, my);
+    } else {
+        /* tracker: click to move the cell cursor */
+        if (l_fresh && my >= PITCH_Y && my < 118) {
+            int half = mx / 64;
+            int r = (my - PITCH_Y) / 6;
+            if (r >= 0 && r < 16) trk_row = half * 16 + r;
+            int lx = mx - (2 + half * 64);
+            if (lx >= 12 && lx < 32)      trk_col = 0;
+            else if (lx >= 32 && lx < 40) trk_col = 1;
+            else if (lx >= 40 && lx < 48) trk_col = 2;
+            else if (lx >= 48 && lx < 60) trk_col = 3;
+        }
     }
 
-    /* keyboard (both modes) */
+    /* keyboard */
+    bool ctrl = ed_ctrl_held();
     if (ed_kp_once(K_SPACE)) preview_toggle();
-    if (ed_kp(K_Q)) set_sfx(cur_sfx - 1);
-    if (ed_kp(K_W)) set_sfx(cur_sfx + 1);
-    if (ed_kp_once(K_M)) tracker_mode = !tracker_mode;
-    if (ed_kp(K_MINUS)) {
-        sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF);
-        sync_audio_ram(); mark_dirty();
-    }
-    if (ed_kp(K_EQUALS)) {
-        sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF);
-        sync_audio_ram(); mark_dirty();
+    if (ed_kp_once(K_TAB)) tracker_mode = !tracker_mode;
+
+    if (!tracker_mode) {
+        if (ed_kp(K_Q)) set_sfx(cur_sfx - 1);
+        if (ed_kp(K_W)) set_sfx(cur_sfx + 1);
+        if (ed_kp(K_MINUS))  { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_EQUALS)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+    } else {
+        if (ed_kp(K_MINUS))  set_sfx(cur_sfx - 1);
+        if (ed_kp(K_EQUALS)) set_sfx(cur_sfx + 1);
+        if (ed_kp(K_LBRACKET)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_RBRACKET)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+
+        /* cursor */
+        if (ed_kp(K_UP))    trk_row = (trk_row + 31) & 31;
+        if (ed_kp(K_DOWN))  trk_row = (trk_row + 1) & 31;
+        if (ed_kp(K_LEFT))  trk_col = (trk_col + 3) & 3;
+        if (ed_kp(K_RIGHT)) trk_col = (trk_col + 1) & 3;
+        if (ed_kp_once(K_COMMA)  && cur_oct > 0) cur_oct--;
+        if (ed_kp_once(K_PERIOD) && cur_oct < 4) cur_oct++;
+
+        if (!ctrl) {
+            if (trk_col == 0) {
+                /* piano entry: set note at cursor, advance row */
+                for (unsigned i = 0; i < sizeof(piano)/sizeof(piano[0]); i++) {
+                    if (ed_kp_once(piano[i].key)) {
+                        int pitch = cur_oct * 12 + piano[i].semi;
+                        if (pitch > 63) pitch = 63;
+                        p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
+                        n.pitch = (uint8_t)pitch;
+                        n.wave = (uint8_t)cur_wave;
+                        n.effect = (uint8_t)cur_fx;
+                        if (n.volume == 0) n.volume = 5;
+                        sfx_note_set(p8_rom(), cur_sfx, trk_row, n);
+                        sync_audio_ram(); mark_dirty();
+                        trk_row = (trk_row + 1) & 31;
+                        break;
+                    }
+                }
+            } else {
+                /* digits 1-8 edit the wave/vol/fx column under the cursor (value 0-7) */
+                static const unsigned char digits[8] =
+                    { K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8 };
+                for (int d = 0; d < 8; d++) {
+                    if (ed_kp_once(digits[d])) {
+                        p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
+                        int v = d; /* keys 1-8 -> values 0-7 */
+                        if (trk_col == 1) n.wave = (uint8_t)v;
+                        if (trk_col == 2) n.volume = (uint8_t)v;
+                        if (trk_col == 3) n.effect = (uint8_t)v;
+                        sfx_note_set(p8_rom(), cur_sfx, trk_row, n);
+                        sync_audio_ram(); mark_dirty();
+                        break;
+                    }
+                }
+            }
+            if (ed_kp_once(K_DEL)) {
+                p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
+                n.volume = 0;
+                sfx_note_set(p8_rom(), cur_sfx, trk_row, n);
+                sync_audio_ram(); mark_dirty();
+            }
+        }
     }
 
     prev_btn = btn;
@@ -280,13 +366,66 @@ static void draw_pitch_mode(void) {
     }
 }
 
+static void draw_tracker_mode(void) {
+    gfx_rectfill(0, PITCH_Y, 127, 118, 0);
+    for (int half = 0; half < 2; half++) {
+        int x0 = 2 + half * 64;
+        for (int r = 0; r < 16; r++) {
+            int idx = half * 16 + r;
+            int y = PITCH_Y + r * 6;
+            p8_note n = sfx_note_get(p8_rom(), cur_sfx, idx);
+            bool cur = (idx == trk_row);
+            if (cur) gfx_rectfill(x0 - 2, y, x0 + 58, y + 5, 1);
+            int fg = cur ? 7 : 6;
+            char buf[8];
+            snprintf(buf, sizeof(buf), "%02d", idx);
+            gfx_print_w(buf, x0, y, fg, 4);
+            if (n.volume == 0) {
+                gfx_print_w("--", x0 + 12, y, 5, 4);
+                gfx_print_w("-",  x0 + 32, y, 5, 4);
+                gfx_print_w("-",  x0 + 40, y, 5, 4);
+                gfx_print_w("-",  x0 + 48, y, 5, 4);
+            } else {
+                snprintf(buf, sizeof(buf), "%s%d", note_names[n.pitch % 12], n.pitch / 12);
+                gfx_print_w(buf, x0 + 12, y, fg, 4);
+                snprintf(buf, sizeof(buf), "%d", n.wave);
+                gfx_print_w(buf, x0 + 32, y, fg, 4);
+                snprintf(buf, sizeof(buf), "%d", n.volume);
+                gfx_print_w(buf, x0 + 40, y, fg, 4);
+                snprintf(buf, sizeof(buf), "%d", n.effect);
+                gfx_print_w(buf, x0 + 48, y, fg, 4);
+            }
+            if (cur) {
+                static const int col_x[4] = { 12, 32, 40, 48 };
+                static const int col_w[4] = { 16, 4, 4, 4 };
+                gfx_rect(x0 + col_x[trk_col] - 1, y - 1,
+                         x0 + col_x[trk_col] + col_w[trk_col], y + 5, 10);
+            }
+        }
+    }
+    /* playhead row highlight */
+    if (playing) {
+        for (int i = 0; i < 4; i++) {
+            if (p8_sfx_get_current(i) == cur_sfx) {
+                int note = p8_sfx_get_note(i);
+                if (note >= 0 && note < 32) {
+                    int half = note / 16, r = note % 16;
+                    gfx_rect(half * 64, PITCH_Y + r * 6 - 1,
+                             half * 64 + 63, PITCH_Y + r * 6 + 5, 7);
+                }
+                break;
+            }
+        }
+    }
+}
+
 static void sfx_draw(void) {
     gfx_rectfill(0, 6, 127, 127, 5);
     draw_controls();
     if (!tracker_mode) {
         draw_pitch_mode();
     } else {
-        gfx_print_w("tracker: task 4", 30, 60, 6, 4);   /* replaced in Task 4 */
+        draw_tracker_mode();
     }
     gfx_rectfill(0, 120, 127, 127, 2);
     char st[20];
