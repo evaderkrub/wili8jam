@@ -1,15 +1,212 @@
+/*
+ * PICO-8-style map editor (tab module).
+ *  viewport y7-86   : 16x10 tiles (8px), window onto the 128x64 map
+ *  tool strip y88-95: draw/pan/fill/select/stamp, coords, page, overview
+ *  tile picker y96-127: one 64-sprite page of the sheet (16x4)
+ * Edits the cart ROM map region directly; map()/run/save pick it up.
+ */
 #include "p8_editor_map.h"
+#include "p8_editor_shell.h"
+#include "p8_rom.h"
+#include "p8_map_ops.h"
+#include "p8_sheet_ops.h"
 #include "gfx.h"
-static void map_enter(void) {}
+#include "input.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define SHEET()   (p8_rom())          /* sprite sheet at rom+0 */
+#define VIEW_X    0
+#define VIEW_Y    7
+#define VIEW_COLS 16
+#define VIEW_ROWS 10
+#define TILE      8
+#define VIEW_Y1   (VIEW_Y + VIEW_ROWS * TILE)   /* 87 (exclusive) */
+#define TOOL_Y    88
+#define PICK_Y    96
+#define PICK_COLS 16
+#define PICK_ROWS 4
+
+enum { TOOL_DRAW = 0, TOOL_PAN, TOOL_FILL, TOOL_SELECT, TOOL_STAMP, TOOL_COUNT };
+
+static int  view_col = 0, view_row = 0;     /* viewport top-left (clamped) */
+static int  cur_tile = 0;                   /* 0-255 */
+static int  tool = TOOL_DRAW;
+static int  sheet_page = 0;                 /* 0-3 (picker page) */
+static bool overview = false;               /* Task 6 */
+static int  cur_cx = 0, cur_cy = 0;         /* cursor map cell (readout) */
+static unsigned char prev_btn = 0;
+
+/* pan drag anchor (screen-anchor, avoids drift) */
+static int pan_mx, pan_my, pan_vc, pan_vr;
+
+/* map selection + clipboard (Task 4) */
+static bool sel_active = false;
+static int  sel_c = 0, sel_r = 0, sel_w = 0, sel_h = 0;
+static bool sel_dragging = false;
+static int  sel_anchor_c = 0, sel_anchor_r = 0;
+static uint8_t clip[128 * 64];
+static int  clip_w = 0, clip_h = 0;
+static bool clip_full = false;
+
+/* picker block for multi-sprite stamp (Task 5); 1x1 = single tile */
+static int  blk_w = 1, blk_h = 1;
+static bool blk_dragging = false;
+static int  blk_anchor = 0;                 /* sprite index of drag start */
+
+static void clamp_view(void) {
+    if (view_col < 0) view_col = 0;
+    if (view_col > 128 - VIEW_COLS) view_col = 128 - VIEW_COLS;
+    if (view_row < 0) view_row = 0;
+    if (view_row > 64 - VIEW_ROWS) view_row = 64 - VIEW_ROWS;
+}
+static void mark_dirty(void) { p8_editor_shell_set_dirty(true); }
+
+void p8_editor_map_reset(void) {
+    view_col = view_row = 0;
+    cur_tile = 0; tool = TOOL_DRAW; sheet_page = 0; overview = false;
+    sel_active = sel_dragging = false; sel_w = sel_h = 0;
+    clip_full = false; clip_w = clip_h = 0;
+    blk_w = blk_h = 1; blk_dragging = false;
+    /* undo cleared in Task 7 */
+}
+
+static void map_enter(void) { prev_btn = input_mouse_buttons(); }
 static void map_leave(void) {}
-static void map_input(void) {}
+
+/* blit sprite n (8x8) from the sheet to screen (sx,sy) */
+static void draw_tile(int sx, int sy, int n) {
+    int ox = (n % 16) * 8, oy = (n / 16) * 8;
+    for (int y = 0; y < 8; y++)
+        for (int x = 0; x < 8; x++)
+            gfx_pset(sx + x, sy + y, sheet_get(SHEET(), ox + x, oy + y));
+}
+
+/* ===================== draw ===================== */
+
+static void draw_viewport(void) {
+    for (int r = 0; r < VIEW_ROWS; r++)
+        for (int c = 0; c < VIEW_COLS; c++)
+            draw_tile(VIEW_X + c * 8, VIEW_Y + r * 8,
+                      map_get(p8_rom(), view_col + c, view_row + r));
+    /* selection outline (Task 4) */
+    if (sel_active && sel_w > 0 && sel_h > 0) {
+        int x0 = (sel_c - view_col) * 8, y0 = VIEW_Y + (sel_r - view_row) * 8;
+        gfx_rect(x0, y0, x0 + sel_w * 8 - 1, y0 + sel_h * 8 - 1, 11);
+    }
+}
+
+static const char tool_glyph[TOOL_COUNT] = { 'd', 'p', 'f', 's', 't' };
+
+static void draw_tools(void) {
+    gfx_rectfill(0, TOOL_Y, 127, 95, 5);
+    for (int t = 0; t < TOOL_COUNT; t++) {
+        int x0 = t * 10;
+        gfx_rectfill(x0, TOOL_Y, x0 + 8, 95, t == tool ? 8 : 1);
+        char g[2] = { tool_glyph[t], 0 };
+        gfx_print_w(g, x0 + 2, TOOL_Y + 1, t == tool ? 7 : 6, 4);
+    }
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d,%d", cur_cx, cur_cy);
+    gfx_print_w(buf, 54, TOOL_Y + 1, 7, 4);
+    snprintf(buf, sizeof(buf), "p%d", sheet_page + 1);
+    gfx_print_w(buf, 96, TOOL_Y + 1, 7, 4);
+    gfx_rectfill(112, TOOL_Y, 120, 95, overview ? 8 : 1);
+    gfx_print_w("o", 114, TOOL_Y + 1, 7, 4);
+}
+
+static void draw_picker(void) {
+    gfx_rectfill(0, PICK_Y, 127, 127, 0);
+    int base = sheet_page * 64;
+    for (int r = 0; r < PICK_ROWS; r++)
+        for (int c = 0; c < PICK_COLS; c++)
+            draw_tile(c * 8, PICK_Y + r * 8, base + r * 16 + c);
+    /* highlight current tile / block if on this page */
+    if (cur_tile / 64 == sheet_page) {
+        int idx = cur_tile % 64, c = idx % 16, r = idx / 16;
+        gfx_rect(c * 8, PICK_Y + r * 8,
+                 c * 8 + blk_w * 8 - 1, PICK_Y + r * 8 + blk_h * 8 - 1, 7);
+    }
+}
+
 static void map_draw(void) {
     gfx_rectfill(0, 6, 127, 127, 0);
-    gfx_print_w("map editor: task 3", 18, 60, 7, 4);
+    draw_viewport();          /* overview replaces this in Task 6 */
+    draw_tools();
+    draw_picker();
 }
+
+/* ===================== input ===================== */
+
+static void paint_at(int mx, int my, bool erase) {
+    int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
+    int t = erase ? 0 : cur_tile;
+    if (map_get(p8_rom(), c, r) == t) return;
+    map_set(p8_rom(), c, r, t);
+    mark_dirty();
+}
+
+static void map_input(void) {
+    unsigned char btn = input_mouse_buttons();
+    bool l_now = (btn & 1) != 0, r_now = (btn & 2) != 0;
+    bool l_fresh = l_now && !(prev_btn & 1);
+    int mx = input_mouse_x(), my = input_mouse_y();
+
+    if (my <= 5) { prev_btn = btn; return; }           /* shell tab bar */
+
+    if (my >= VIEW_Y && my < VIEW_Y1) {                /* cursor readout */
+        cur_cx = view_col + mx / 8;
+        cur_cy = view_row + (my - VIEW_Y) / 8;
+    }
+
+    /* tool strip */
+    if (l_fresh && my >= TOOL_Y && my < PICK_Y) {
+        if (mx < TOOL_COUNT * 10) { int t = mx / 10; if (t < TOOL_COUNT) tool = t; }
+        if (mx >= 96 && mx < 108)  sheet_page = (sheet_page + 1) & 3;
+        if (mx >= 112 && mx < 121) overview = !overview;
+    }
+
+    /* tile picker: click = single tile (Task 5 adds drag block) */
+    if (l_fresh && my >= PICK_Y) {
+        int c = mx / 8, r = (my - PICK_Y) / 8;
+        if (c < PICK_COLS && r < PICK_ROWS) {
+            cur_tile = sheet_page * 64 + r * 16 + c;
+            blk_w = blk_h = 1;
+        }
+    }
+
+    /* viewport tools */
+    if (my >= VIEW_Y && my < VIEW_Y1) {
+        if (tool == TOOL_DRAW) {
+            if (l_now)      paint_at(mx, my, false);
+            else if (r_now) paint_at(mx, my, true);
+        } else if (tool == TOOL_PAN) {
+            if (l_fresh) { pan_mx = mx; pan_my = my; pan_vc = view_col; pan_vr = view_row; }
+            else if (l_now) {
+                view_col = pan_vc - (mx - pan_mx) / 8;
+                view_row = pan_vr - (my - pan_my) / 8;
+                clamp_view();
+            }
+        }
+        /* TOOL_FILL/SELECT: Task 4; TOOL_STAMP: Task 5 */
+    }
+
+    /* keyboard */
+    if (ed_kp(K_LEFT))  { view_col--; clamp_view(); }
+    if (ed_kp(K_RIGHT)) { view_col++; clamp_view(); }
+    if (ed_kp(K_UP))    { view_row--; clamp_view(); }
+    if (ed_kp(K_DOWN))  { view_row++; clamp_view(); }
+    if (ed_kp(K_Q)) cur_tile = (cur_tile + 255) & 255;
+    if (ed_kp(K_W)) cur_tile = (cur_tile + 1) & 255;
+    if (ed_kp_once(K_LBRACKET)) sheet_page = (sheet_page + 3) & 3;
+    if (ed_kp_once(K_RBRACKET)) sheet_page = (sheet_page + 1) & 3;
+
+    prev_btn = btn;
+}
+
 static const p8_ed_module map_module = {
     .enter = map_enter, .leave = map_leave,
     .handle_input = map_input, .draw = map_draw,
 };
 const p8_ed_module *p8_editor_map_module(void) { return &map_module; }
-void p8_editor_map_reset(void) {}
