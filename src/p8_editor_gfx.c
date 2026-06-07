@@ -53,6 +53,10 @@ static int clip_w = 0, clip_h = 0;
 /* mouse edge state */
 static unsigned char prev_btn = 0;
 
+/* full-screen sheet view (Tab toggle) */
+static bool fullscreen_sheet = false;
+static int  fs_scroll = 0;          /* hidden rows: 0..6 (128 sheet rows, 122 visible) */
+
 static void mark_dirty(void);   /* forward decl — defined after geometry */
 
 /* --- undo: snapshots of sheet (0x2000) + flags (0x100) ---
@@ -190,6 +194,39 @@ static void handle_canvas_press(int sx, int sy, bool fresh_press) {
 }
 
 static void gfx_ed_input(void) {
+    if (ed_kp_once(K_TAB)) fullscreen_sheet = !fullscreen_sheet;
+    if (fullscreen_sheet) {
+        /* Full sheet at 1:1 in y 6..127 (122 of 128 rows visible; wheel
+           scrolls the hidden band). Pencil edits at 1:1; any other tool
+           click selects that sprite and returns to the normal view. */
+        unsigned char btn2 = input_mouse_buttons();
+        bool l_now2 = (btn2 & 0x01) != 0;
+        bool l_fresh2 = l_now2 && !(prev_btn & 0x01);
+        int mx2 = input_mouse_x(), my2 = input_mouse_y();
+        if (l_now2 && my2 >= 6) {
+            int sx2 = mx2, sy2 = my2 - 6 + fs_scroll;
+            if (cur_tool == TOOL_PENCIL) {
+                if (l_fresh2) undo_push();
+                if (sheet_get(SHEET(), sx2, sy2) != cur_color) {
+                    sheet_set(SHEET(), sx2, sy2, cur_color);
+                    mark_dirty();
+                }
+            } else if (l_fresh2) {
+                set_sprite((sy2 / 8) * 16 + (sx2 / 8));
+                fullscreen_sheet = false;
+            }
+        }
+        int wz2 = input_mouse_wheel();
+        fs_scroll -= wz2 * 8;
+        if (fs_scroll < 0) fs_scroll = 0;
+        if (fs_scroll > 6) fs_scroll = 6;
+        bool ctrl2 = ed_ctrl_held();
+        if (ctrl2 && ed_kp(K_Z)) undo_do();
+        if (ctrl2 && ed_kp(K_Y)) undo_redo();
+        prev_btn = btn2;
+        return;                              /* swallow normal input */
+    }
+
     unsigned char btn = input_mouse_buttons();
     bool l_now = (btn & 0x01) != 0;
     bool l_fresh = l_now && !(prev_btn & 0x01);
@@ -310,8 +347,8 @@ static void gfx_ed_input(void) {
     if (ed_kp(K_Q)) set_sprite(cur_spr - 1);
     if (ed_kp(K_W)) set_sprite(cur_spr + 1);
 
-    if (ctrl && ed_kp_once(K_Z)) undo_do();
-    if (ctrl && ed_kp_once(K_Y)) undo_redo();
+    if (ctrl && ed_kp(K_Z)) undo_do();
+    if (ctrl && ed_kp(K_Y)) undo_redo();
 
     prev_btn = btn;
 }
@@ -383,6 +420,12 @@ static void draw_sheet(void) {
 }
 
 static void gfx_ed_draw(void) {
+    if (fullscreen_sheet) {
+        for (int y = 0; y < 122; y++)
+            for (int x = 0; x < 128; x++)
+                gfx_pset(x, 6 + y, sheet_get(SHEET(), x, y + fs_scroll));
+        return;
+    }
     gfx_rectfill(0, 6, 127, 127, 5);    /* grey workspace */
     draw_canvas();
     draw_tools();
