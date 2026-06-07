@@ -95,7 +95,6 @@ static void mark_dirty(void) { p8_editor_shell_set_dirty(true); }
 
 static void gfx_ed_enter(void) {
     prev_btn = input_mouse_buttons();
-    (void)clip_px; (void)clip_w; (void)clip_h;   /* used from Task 7 */
 }
 
 /* ====================== input ====================== */
@@ -198,6 +197,48 @@ static void gfx_ed_input(void) {
     int wz = input_mouse_wheel();
     if (wz > 0 && zoom > 1) { zoom >>= 1; clamp_view(); }
     if (wz < 0 && zoom < 4) { zoom <<= 1; clamp_view(); }
+
+    /* --- keyboard --- */
+    bool ctrl = ed_ctrl_held(), shift = ed_shift_held();
+
+    /* region for ops: the selection, else the whole current view */
+    int rx = sel_active ? sel_x : view_x;
+    int ry = sel_active ? sel_y : view_y;
+    int rw = sel_active ? sel_w : view_size();
+    int rh = sel_active ? sel_h : view_size();
+
+    if (ctrl && ed_kp(K_C)) {              /* copy */
+        clip_w = rw > 32 ? 32 : rw;
+        clip_h = rh > 32 ? 32 : rh;
+        sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+    }
+    if (ctrl && ed_kp(K_X)) {              /* cut = copy + clear */
+        clip_w = rw > 32 ? 32 : rw;
+        clip_h = rh > 32 ? 32 : rh;
+        sheet_read_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+        for (int y = 0; y < clip_h; y++)
+            for (int x = 0; x < clip_w; x++)
+                sheet_set(SHEET(), rx + x, ry + y, 0);
+        mark_dirty();
+    }
+    if (ctrl && ed_kp(K_V) && clip_w > 0) { /* paste at selection/view origin */
+        sheet_write_region(SHEET(), rx, ry, clip_w, clip_h, clip_px);
+        mark_dirty();
+    }
+
+    if (!ctrl && ed_kp(K_F)) { sheet_flip_x(SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp(K_V)) { sheet_flip_y(SHEET(), rx, ry, rw, rh); mark_dirty(); }
+    if (!ctrl && ed_kp(K_R)) { sheet_rot90 (SHEET(), rx, ry, rw, rh); mark_dirty(); }
+
+    if (shift) {
+        if (ed_kp(K_LEFT))  { sheet_shift(SHEET(), rx, ry, rw, rh, -1, 0); mark_dirty(); }
+        if (ed_kp(K_RIGHT)) { sheet_shift(SHEET(), rx, ry, rw, rh,  1, 0); mark_dirty(); }
+        if (ed_kp(K_UP))    { sheet_shift(SHEET(), rx, ry, rw, rh, 0, -1); mark_dirty(); }
+        if (ed_kp(K_DOWN))  { sheet_shift(SHEET(), rx, ry, rw, rh, 0,  1); mark_dirty(); }
+    }
+
+    if (ed_kp(K_Q)) set_sprite(cur_spr - 1);
+    if (ed_kp(K_W)) set_sprite(cur_spr + 1);
 
     prev_btn = btn;
 }
