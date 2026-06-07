@@ -134,9 +134,29 @@ static void draw_picker(void) {
     }
 }
 
+/* zoomed whole-map view in the viewport area: 128 cols -> 128px (1px/col),
+   64 rows -> VIEW_ROWS*TILE (80px) => ~1.25px/row; draw 1px per non-zero tile
+   colored by the tile index; show the current viewport rectangle. */
+static void draw_overview(void) {
+    gfx_rectfill(0, VIEW_Y, 127, VIEW_Y1 - 1, 0);
+    for (int r = 0; r < 64; r++) {
+        int sy = VIEW_Y + r * (VIEW_ROWS * TILE) / 64;
+        for (int c = 0; c < 128; c++) {
+            int t = map_get(p8_rom(), c, r);
+            if (t == 0) continue;
+            gfx_pset(c, sy, 1 + (t % 15));     /* color 1-15 by tile */
+        }
+    }
+    /* current viewport rectangle */
+    int rx = view_col, ry = VIEW_Y + view_row * (VIEW_ROWS * TILE) / 64;
+    int rw = VIEW_COLS, rh = VIEW_ROWS * (VIEW_ROWS * TILE) / 64;
+    gfx_rect(rx, ry, rx + rw - 1, ry + rh - 1, 7);
+}
+
 static void map_draw(void) {
     gfx_rectfill(0, 6, 127, 127, 0);
-    draw_viewport();          /* overview replaces this in Task 6 */
+    if (overview) draw_overview();
+    else          draw_viewport();
     draw_tools();
     draw_picker();
 }
@@ -188,6 +208,20 @@ static void map_input(void) {
             cur_tile = sheet_page * 64 + r0 * 16 + c0;
         }
         if (blk_dragging && !l_now) blk_dragging = false;
+    }
+
+    /* overview mode: click navigates viewport, then returns to edit */
+    if (overview && my >= VIEW_Y && my < VIEW_Y1) {
+        if (l_fresh) {
+            int c = mx;                                   /* 1px/col */
+            int r = (my - VIEW_Y) * 64 / (VIEW_ROWS * TILE);
+            view_col = c - VIEW_COLS / 2;
+            view_row = r - VIEW_ROWS / 2;
+            clamp_view();
+            overview = false;                             /* return to edit */
+        }
+        prev_btn = btn;
+        return;                                           /* skip edit tools */
     }
 
     /* viewport tools */
@@ -242,6 +276,7 @@ static void map_input(void) {
     if (ed_kp(K_W)) cur_tile = (cur_tile + 1) & 255;
     if (ed_kp_once(K_LBRACKET)) sheet_page = (sheet_page + 3) & 3;
     if (ed_kp_once(K_RBRACKET)) sheet_page = (sheet_page + 1) & 3;
+    if (ed_kp_once(K_TAB)) overview = !overview;
 
     bool ctrl = ed_ctrl_held();
     if (ctrl && ed_kp_once(K_C) && sel_active && sel_w > 0 && sel_h > 0) {
