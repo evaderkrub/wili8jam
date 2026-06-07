@@ -1,12 +1,283 @@
+/*
+ * PICO-8-style sprite editor (tab module).
+ *
+ * Edits the sprite-sheet region of the cart ROM (p8_rom() bytes
+ * 0x0000-0x1FFF) and the flag region (0x3000-0x30FF) directly.
+ *
+ * Layout (128x128, y0-5 is the shell's tab bar):
+ *   canvas    x 8..71,  y 12..75   (64x64 px)
+ *   tools     x 8..71,  y 78..85   (4 icons, 14px apart)
+ *   palette   x 80..111, y 12..43  (4x4 grid of 8px cells)
+ *   sprite #  x 80,     y 46
+ *   flags     x 80..,   y 54       (8 dots, 6px apart)
+ *   page tabs x 96..,   y 84..87   (4 tabs)
+ *   sheet     x 0..127, y 88..119  (16x4 sprites at 1:1)
+ *   status    y 122..127
+ */
 #include "p8_editor_gfx.h"
+#include "p8_editor_shell.h"
+#include "p8_rom.h"
+#include "p8_sheet_ops.h"
 #include "gfx.h"
+#include "input.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define SHEET()         (p8_rom())            /* sprite sheet at rom+0 */
+#define FLAGS(i)        (p8_rom()[0x3000 + (i)])
+
+enum { TOOL_PENCIL, TOOL_FILL, TOOL_SELECT, TOOL_PAN, TOOL_COUNT };
+
+/* --- state --- */
+static int  cur_spr   = 0;          /* 0..255 */
+static int  cur_color = 7;
+static int  cur_tool  = TOOL_PENCIL;
+static int  zoom      = 1;          /* 1/2/4 sprite cells (8/16/32 px) */
+static int  view_x    = 0, view_y = 0;   /* sheet px of canvas top-left */
+static int  sheet_page = 0;         /* 0..3 */
+
+/* selection (sheet px coords) */
+static bool sel_active = false;
+static int  sel_x, sel_y, sel_w, sel_h;
+static bool sel_dragging = false;
+static int  drag_x0, drag_y0;
+
+/* clipboard — used from Task 7 onward; declared now for the struct layout */
+static uint8_t clip_px[32 * 32];
+static int clip_w = 0, clip_h = 0;
+
+/* mouse edge state */
+static unsigned char prev_btn = 0;
+
+/* --- geometry helpers --- */
+#define CANVAS_X 8
+#define CANVAS_Y 12
+#define CANVAS_PX 64
+#define SHEET_Y  88
+
+static int view_size(void) { return 8 * zoom; }          /* px shown */
+static int cell_px(void)   { return CANVAS_PX / view_size(); }
+
+static void clamp_view(void) {
+    int vs = view_size();
+    if (view_x < 0) view_x = 0;
+    if (view_y < 0) view_y = 0;
+    if (view_x > 128 - vs) view_x = 128 - vs;
+    if (view_y > 128 - vs) view_y = 128 - vs;
+}
+
+static void set_sprite(int idx) {
+    if (idx < 0) idx = 0;
+    if (idx > 255) idx = 255;
+    cur_spr = idx;
+    view_x = (idx % 16) * 8;
+    view_y = (idx / 16) * 8;
+    clamp_view();
+    sheet_page = (idx / 64) & 3;
+    sel_active = false;
+}
+
+/* canvas px -> sheet px; returns false if outside the canvas */
+static bool canvas_hit(int mx, int my, int *sx, int *sy) {
+    if (mx < CANVAS_X || mx >= CANVAS_X + CANVAS_PX) return false;
+    if (my < CANVAS_Y || my >= CANVAS_Y + CANVAS_PX) return false;
+    int cp = cell_px();
+    *sx = view_x + (mx - CANVAS_X) / cp;
+    *sy = view_y + (my - CANVAS_Y) / cp;
+    return true;
+}
+
+static void mark_dirty(void) { p8_editor_shell_set_dirty(true); }
+
+static void gfx_ed_enter(void) {
+    prev_btn = input_mouse_buttons();
+    (void)clip_px; (void)clip_w; (void)clip_h;   /* used from Task 7 */
+}
+
+/* ====================== input ====================== */
+
+static void handle_canvas_press(int sx, int sy, bool fresh_press) {
+    switch (cur_tool) {
+    case TOOL_PENCIL:
+        if (sheet_get(SHEET(), sx, sy) != cur_color) {
+            sheet_set(SHEET(), sx, sy, cur_color);
+            mark_dirty();
+        }
+        break;
+    case TOOL_FILL:
+        if (fresh_press) {
+            int vs = view_size();
+            sheet_fill(SHEET(), view_x, view_y, vs, vs, sx, sy, cur_color);
+            mark_dirty();
+        }
+        break;
+    case TOOL_SELECT:
+        if (fresh_press) {
+            drag_x0 = sx; drag_y0 = sy;
+            sel_dragging = true;
+        }
+        if (sel_dragging) {
+            sel_x = drag_x0 < sx ? drag_x0 : sx;
+            sel_y = drag_y0 < sy ? drag_y0 : sy;
+            sel_w = (drag_x0 < sx ? sx - drag_x0 : drag_x0 - sx) + 1;
+            sel_h = (drag_y0 < sy ? sy - drag_y0 : drag_y0 - sy) + 1;
+            if (sel_w > 32) sel_w = 32;
+            if (sel_h > 32) sel_h = 32;
+            sel_active = true;
+        }
+        break;
+    case TOOL_PAN:
+        if (fresh_press) { drag_x0 = sx; drag_y0 = sy; }
+        else {
+            view_x -= (sx - drag_x0);
+            view_y -= (sy - drag_y0);
+            clamp_view();
+        }
+        break;
+    }
+}
+
+static void gfx_ed_input(void) {
+    unsigned char btn = input_mouse_buttons();
+    bool l_now = (btn & 0x01) != 0;
+    bool l_fresh = l_now && !(prev_btn & 0x01);
+    bool r_fresh = (btn & 0x02) && !(prev_btn & 0x02);
+    int mx = input_mouse_x(), my = input_mouse_y();
+    int sx, sy;
+
+    /* the shell owns y<=5 (tab bar) — never react to clicks there */
+    if (my <= 5) { prev_btn = btn; return; }
+
+    /* right-click on canvas: eyedropper, any tool */
+    if (r_fresh && canvas_hit(mx, my, &sx, &sy))
+        cur_color = sheet_get(SHEET(), sx, sy);
+
+    if (l_now && canvas_hit(mx, my, &sx, &sy)) {
+        handle_canvas_press(sx, sy, l_fresh);
+    } else if (l_fresh) {
+        /* palette */
+        if (mx >= 80 && mx < 112 && my >= 12 && my < 44) {
+            int col = (mx - 80) / 8, row = (my - 12) / 8;
+            cur_color = row * 4 + col;
+        }
+        /* tools */
+        if (my >= 78 && my <= 85 && mx >= CANVAS_X && mx < CANVAS_X + TOOL_COUNT * 14) {
+            cur_tool = (mx - CANVAS_X) / 14;
+        }
+        /* flags */
+        if (my >= 54 && my <= 60 && mx >= 80 && mx < 80 + 8 * 6) {
+            int f = (mx - 80) / 6;
+            FLAGS(cur_spr) ^= (unsigned char)(1 << f);
+            mark_dirty();
+        }
+        /* page tabs */
+        if (my >= 84 && my <= 87 && mx >= 96) {
+            int pg = (mx - 96) / 8;
+            if (pg >= 0 && pg < 4) {
+                sheet_page = pg;
+                set_sprite(pg * 64 + (cur_spr % 64));
+            }
+        }
+        /* sheet click: jump to sprite */
+        if (my >= SHEET_Y && my < SHEET_Y + 32) {
+            int col = mx / 8;
+            int row = (my - SHEET_Y) / 8;
+            set_sprite(sheet_page * 64 + row * 16 + col);
+        }
+    }
+
+    if (!l_now) sel_dragging = false;
+
+    /* wheel zoom */
+    int wz = input_mouse_wheel();
+    if (wz > 0 && zoom > 1) { zoom >>= 1; clamp_view(); }
+    if (wz < 0 && zoom < 4) { zoom <<= 1; clamp_view(); }
+
+    prev_btn = btn;
+}
+
+/* ====================== draw ====================== */
+
+static void draw_canvas(void) {
+    int cp = cell_px(), vs = view_size();
+    for (int y = 0; y < vs; y++) {
+        for (int x = 0; x < vs; x++) {
+            int c = sheet_get(SHEET(), view_x + x, view_y + y);
+            int px = CANVAS_X + x * cp, py = CANVAS_Y + y * cp;
+            if (c == 0) {
+                int chk = ((x + y) & 1) ? 0 : 1;     /* checkboard for color 0 */
+                gfx_rectfill(px, py, px + cp - 1, py + cp - 1, chk);
+            } else {
+                gfx_rectfill(px, py, px + cp - 1, py + cp - 1, c);
+            }
+        }
+    }
+    gfx_rect(CANVAS_X - 1, CANVAS_Y - 1, CANVAS_X + CANVAS_PX, CANVAS_Y + CANVAS_PX, 0);
+    if (sel_active) {
+        int cp2 = cell_px();
+        int x0 = CANVAS_X + (sel_x - view_x) * cp2;
+        int y0 = CANVAS_Y + (sel_y - view_y) * cp2;
+        gfx_rect(x0, y0, x0 + sel_w * cp2 - 1, y0 + sel_h * cp2 - 1, 7);
+    }
+}
+
+static void draw_sidebar(void) {
+    for (int i = 0; i < 16; i++) {
+        int px = 80 + (i % 4) * 8, py = 12 + (i / 4) * 8;
+        gfx_rectfill(px, py, px + 7, py + 7, i);
+        if (i == cur_color) gfx_rect(px, py, px + 7, py + 7, 7);
+    }
+    gfx_rect(79, 11, 112, 44, 0);
+    char num[8];
+    snprintf(num, sizeof(num), "%03d", cur_spr);
+    gfx_print_w(num, 80, 46, 7, 4);
+    for (int f = 0; f < 8; f++) {
+        int fx = 80 + f * 6;
+        int on = (FLAGS(cur_spr) >> f) & 1;
+        gfx_circfill(fx + 2, 57, 2, on ? (8 + f) : 5);
+    }
+}
+
+static void draw_tools(void) {
+    static const char *icons[TOOL_COUNT] = { "p", "f", "s", "h" };
+    for (int t = 0; t < TOOL_COUNT; t++) {
+        int x0 = CANVAS_X + t * 14;
+        gfx_rectfill(x0, 78, x0 + 12, 85, t == cur_tool ? 8 : 5);
+        gfx_print_w(icons[t], x0 + 4, 79, 7, 4);
+    }
+}
+
+static void draw_sheet(void) {
+    for (int pg = 0; pg < 4; pg++) {
+        int x0 = 96 + pg * 8;
+        gfx_rectfill(x0, 84, x0 + 6, 87, pg == sheet_page ? 8 : 5);
+    }
+    int base_y = sheet_page * 32;
+    for (int y = 0; y < 32; y++)
+        for (int x = 0; x < 128; x++)
+            gfx_pset(x, SHEET_Y + y, sheet_get(SHEET(), x, base_y + y));
+    if (cur_spr / 64 == sheet_page) {
+        int r = (cur_spr % 64) / 16, c = cur_spr % 16;
+        gfx_rect(c * 8, SHEET_Y + r * 8, c * 8 + 7, SHEET_Y + r * 8 + 7, 7);
+    }
+}
 
 static void gfx_ed_draw(void) {
-    gfx_rectfill(0, 6, 127, 127, 0);
-    gfx_print_w("sprite editor: task 6", 10, 60, 7, 4);
+    gfx_rectfill(0, 6, 127, 127, 5);    /* grey workspace */
+    draw_canvas();
+    draw_tools();
+    draw_sidebar();
+    draw_sheet();
+    gfx_rectfill(0, 120, 127, 127, 2);
+    char st[32];
+    snprintf(st, sizeof(st), "%dx%d", view_size(), view_size());
+    gfx_print_w(st, 1, 122, 7, 4);
 }
-static void noop(void) {}
+
+static void noop2(void) {}
 static const p8_ed_module gfx_module = {
-    .enter = noop, .leave = noop, .handle_input = noop, .draw = gfx_ed_draw,
+    .enter = gfx_ed_enter, .leave = noop2,
+    .handle_input = gfx_ed_input, .draw = gfx_ed_draw,
 };
 const p8_ed_module *p8_editor_gfx_module(void) { return &gfx_module; }
