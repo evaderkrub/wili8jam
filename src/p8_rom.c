@@ -121,13 +121,13 @@ size_t p8_rom_serialize_music(char *out, const uint8_t *mem) {
 size_t p8_rom_serialize_cart(char *out, size_t out_cap,
                              const char *lua, size_t lua_len,
                              const uint8_t *mem) {
-    /* Worst case: header(64) + lua + gfx(16512) + gff(514) + map(8224)
-       + sfx(10816) + music(704) + 6 section headers(~60) */
+    /* Fixed bytes: gfx 16512 + gff 514 + map 8224 + sfx 10816 + music 768
+       + headers/tags 104 = 36938; guard lua_len+37000 leaves 62 bytes slack. */
     if (out_cap < lua_len + 37000) return 0;
     char *p = out;
-    p += sprintf(p, "pico-8 cartridge // http://www.pico-8.com\nversion 42\n");
+    p += sprintf(p, "pico-8 cartridge // http://www.pico-8.com\nversion %d\n", P8_FORMAT_VERSION);
     p += sprintf(p, "__lua__\n");
-    memcpy(p, lua, lua_len); p += lua_len;
+    if (lua_len > 0) { memcpy(p, lua, lua_len); p += lua_len; }
     if (lua_len == 0 || lua[lua_len-1] != '\n') *p++ = '\n';
     p += sprintf(p, "__gfx__\n");   p += p8_rom_serialize_gfx(p, mem);
     p += sprintf(p, "__gff__\n");   p += p8_rom_serialize_gff(p, mem);

@@ -865,8 +865,7 @@ int p8_cart_cstore(int dest, int src, int len, const char *filename) {
 
     char *p = out;
     // Header
-    memcpy(p, "pico-8 cartridge // http://www.pico-8.com\nversion 41\n", 53);
-    p += 53;
+    p += sprintf(p, "pico-8 cartridge // http://www.pico-8.com\nversion %d\n", P8_FORMAT_VERSION);
 
     // __lua__
     memcpy(p, "__lua__\n", 8); p += 8;
