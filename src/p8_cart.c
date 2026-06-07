@@ -751,7 +751,13 @@ int p8_cart_run_rom(lua_State *L) {
     }
     int ed_len = 0;
     const char *ed_text = p8_editor_text(&ed_len);
+    /* Editor empty: happens for .p8.png carts (code stays compressed, the
+       editor is never populated) and when no cart was ever edited. Falling
+       back to the file path REPARSES from disk — any unsaved sprite edits
+       in the cart ROM do NOT survive this branch. When the sprite editor
+       lands, PNG carts must be saved as .p8 before edits persist. */
     if (!ed_text || ed_len == 0) {
+        printf("run: editor empty, running from file\n");
         const char *path = p8_cart_get_path();
         if (!path || !path[0]) return -1;
         return p8_cart_run(L, path);
@@ -764,6 +770,9 @@ int p8_cart_run_rom(lua_State *L) {
     if (!mem) return -1;
     memset(mem, 0, 0x8000);
     memcpy(mem, p8_rom(), P8_ROM_SIZE);
+    /* Note: the ROM is deliberately NOT re-snapshotted after the run.
+       The ROM is the editable cart state; runtime mutations of vram
+       (including cstore-style pokes) don't write back into it. */
 
     size_t pp_len;
     char *pp_code = p8_preprocess(ed_text, (size_t)ed_len, &pp_len);
@@ -1202,7 +1211,10 @@ static int p8_run_cmd(lua_State *L) {
         return 0;
     }
     /* run() with no argument — use in-memory ROM + editor buffer */
-    p8_cart_run_rom(L);
+    if (p8_cart_run_rom(L) != 0) {
+        p8_console_printf("error: no cart loaded\n");
+        p8_console_draw(); gfx_flip();
+    }
     return 0;
 }
 

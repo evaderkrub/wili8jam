@@ -28,8 +28,9 @@ bool p8_editor_save(const char *path);
 // Register "edit" and "save" Lua globals.
 void p8_editor_register(lua_State *L);
 
-// Borrowed pointer to the editor's text buffer (NULL if never allocated).
-// *len receives the byte length.
+// Borrowed pointer to the editor's text buffer. Returns NULL if the buffer
+// was never allocated; returns non-NULL with *len == 0 if allocated but
+// empty. Callers must check BOTH conditions before use.
 const char *p8_editor_text(int *len);
 
 #ifdef __cplusplus
