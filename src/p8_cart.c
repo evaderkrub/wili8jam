@@ -14,6 +14,8 @@
 #include "p8_console.h"
 #include "p8_editor.h"
 #include "p8_editor_gfx.h"
+#include "p8_editor_sfx.h"
+#include "p8_editor_music.h"
 #include "gfx.h"
 #include "input.h"
 #include "audio.h"
@@ -611,6 +613,8 @@ int p8_cart_load(lua_State *L, const char *path) {
         }
     }
     p8_editor_gfx_reset();
+    p8_editor_sfx_reset();
+    p8_editor_music_reset();
 
     // Free lua code — we only loaded data sections
     tlsf_free(cart_tlsf, lua_code);
@@ -690,6 +694,8 @@ int p8_cart_run(lua_State *L, const char *path) {
         }
     }
     p8_editor_gfx_reset();
+    p8_editor_sfx_reset();
+    p8_editor_music_reset();
 
     // Preprocess PICO-8 syntax
     size_t pp_len;

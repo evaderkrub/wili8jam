@@ -4,6 +4,8 @@
 #include "p8_editor_internal.h"
 #include "p8_editor.h"
 #include "p8_editor_gfx.h"
+#include "p8_editor_sfx.h"
+#include "p8_editor_music.h"
 #include "p8_cart.h"
 #include "p8_console.h"
 #include "gfx.h"
@@ -37,7 +39,7 @@ bool ed_shift_held(void) { return input_key(K_LSHIFT) || input_key(K_RSHIFT); }
 /* -- shell state -- */
 static int active_tab = ED_TAB_CODE;
 static const p8_ed_module *modules[ED_TAB_COUNT];
-static const char *tab_labels[ED_TAB_COUNT] = { "txt", "spr" };
+static const char *tab_labels[ED_TAB_COUNT] = { "txt", "spr", "sfx", "mus" };
 
 /* transient status message (save feedback), drawn over the cart name */
 static char status_msg[32];
@@ -69,7 +71,7 @@ static void draw_topbar(void) {
         if (sl) name = sl + 1;
         if (!name || !name[0]) name = "[new]";
         char hdr[24];
-        snprintf(hdr, sizeof(hdr), "%.18s%s", name, shell_dirty ? "*" : "");
+        snprintf(hdr, sizeof(hdr), "%.8s%s", name, shell_dirty ? "*" : "");
         gfx_print_w(hdr, 30, 0, 7, 4);
     }
     for (int t = 0; t < ED_TAB_COUNT; t++) {
@@ -94,8 +96,10 @@ static void topbar_click(void) {
 }
 
 void p8_editor_shell_enter(int tab) {
-    modules[ED_TAB_CODE] = p8_editor_code_module();
-    modules[ED_TAB_GFX]  = p8_editor_gfx_module();
+    modules[ED_TAB_CODE]  = p8_editor_code_module();
+    modules[ED_TAB_GFX]   = p8_editor_gfx_module();
+    modules[ED_TAB_SFX]   = p8_editor_sfx_module();
+    modules[ED_TAB_MUSIC] = p8_editor_music_module();
 
     if (tab >= 0 && tab < ED_TAB_COUNT) active_tab = tab;
 

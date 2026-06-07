@@ -32,6 +32,32 @@
 #define K_X      0x1B
 #define K_Y      0x1C
 #define K_Z      0x1D
+#define K_B      0x05
+#define K_D      0x07
+#define K_E      0x08
+#define K_G      0x0A
+#define K_H      0x0B
+#define K_J      0x0D
+#define K_M      0x10
+#define K_N      0x11
+#define K_T      0x17
+#define K_U      0x18
+#define K_1      0x1E
+#define K_2      0x1F
+#define K_3      0x20
+#define K_4      0x21
+#define K_5      0x22
+#define K_6      0x23
+#define K_7      0x24
+#define K_8      0x25
+#define K_SPACE  0x2C
+#define K_MINUS  0x2D
+#define K_EQUALS 0x2E
+#define K_ENTER  0x28
+#define K_COMMA  0x36
+#define K_PERIOD 0x37
+#define K_LBRACKET 0x2F
+#define K_RBRACKET 0x30
 
 /* Editor tab module. The shell owns the loop, ESC, the 6px top bar
    (y=0..5) and Ctrl+S. Modules draw y>=6 and handle their own input. */
