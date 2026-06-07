@@ -67,6 +67,48 @@ static void sync_audio_ram(void) {
 
 static void mark_dirty(void) { p8_editor_shell_set_dirty(true); }
 
+/* --- undo: snapshots of the audio region 0x3100-0x42FF --- */
+#ifndef SFX_UNDO_DEPTH
+#define SFX_UNDO_DEPTH 32
+#endif
+#define AUDIO_SNAP 0x1200
+static uint8_t a_undo_buf[SFX_UNDO_DEPTH][AUDIO_SNAP];
+static int a_undo_head = 0, a_undo_count = 0, a_redo_count = 0;
+
+static void a_snap_capture(uint8_t *dst) { memcpy(dst, p8_rom() + 0x3100, AUDIO_SNAP); }
+static void a_snap_restore(const uint8_t *src) { memcpy(p8_rom() + 0x3100, src, AUDIO_SNAP); }
+
+void p8_sfx_undo_push(void) {
+    a_snap_capture(a_undo_buf[a_undo_head]);
+    a_undo_head = (a_undo_head + 1) % SFX_UNDO_DEPTH;
+    if (a_undo_count < SFX_UNDO_DEPTH) a_undo_count++;
+    a_redo_count = 0;
+}
+void p8_sfx_undo_do(void) {
+    if (a_undo_count == 0) return;
+    static uint8_t cur[AUDIO_SNAP];
+    a_snap_capture(cur);
+    a_undo_head = (a_undo_head + SFX_UNDO_DEPTH - 1) % SFX_UNDO_DEPTH;
+    a_snap_restore(a_undo_buf[a_undo_head]);
+    memcpy(a_undo_buf[a_undo_head], cur, AUDIO_SNAP);
+    a_undo_count--; a_redo_count++;
+    sync_audio_ram(); mark_dirty();
+}
+void p8_sfx_undo_redo(void) {
+    if (a_redo_count == 0) return;
+    static uint8_t cur[AUDIO_SNAP];
+    a_snap_capture(cur);
+    a_snap_restore(a_undo_buf[a_undo_head]);
+    memcpy(a_undo_buf[a_undo_head], cur, AUDIO_SNAP);
+    a_undo_head = (a_undo_head + 1) % SFX_UNDO_DEPTH;
+    a_undo_count++; a_redo_count--;
+    sync_audio_ram(); mark_dirty();
+}
+
+/* --- clipboard (whole sfx, 68 bytes) --- */
+static uint8_t sfx_clip[68];
+static bool sfx_clip_full = false;
+
 static void preview_toggle(void) {
     if (playing) {
         p8_sfx_stop(-1);
@@ -97,7 +139,8 @@ void p8_editor_sfx_reset(void) {
     tracker_mode = false;
     trk_row = 0;
     trk_col = 0;
-    /* undo ring cleared in Task 5 */
+    a_undo_count = a_redo_count = a_undo_head = 0;
+    sfx_clip_full = false;
 }
 
 static void sfx_enter(void) {
@@ -152,6 +195,7 @@ static void sfx_input(void) {
     bool l_now = (btn & 0x01) != 0;
     bool l_fresh = l_now && !(prev_btn & 0x01);
     bool r_now = (btn & 0x02) != 0;
+    bool r_fresh = r_now && !(prev_btn & 0x02);
     int mx = input_mouse_x(), my = input_mouse_y();
 
     if (my <= 5) { prev_btn = btn; return; }          /* shell's tab bar */
@@ -162,30 +206,36 @@ static void sfx_input(void) {
         if (mx >= 32 && mx < 40)  set_sfx(cur_sfx + 1);   /* > arrow */
         /* speed: left-click +1, right handled below */
         if (mx >= 44 && mx < 64) {
+            p8_sfx_undo_push();
             sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF);
             sync_audio_ram(); mark_dirty();
         }
         if (mx >= 68 && mx < 80) {                        /* loop start +1 wrap 0-31 */
+            p8_sfx_undo_push();
             sfx_loop_start_set(p8_rom(), cur_sfx, (sfx_loop_start_get(p8_rom(), cur_sfx) + 1) & 31);
             sync_audio_ram(); mark_dirty();
         }
         if (mx >= 82 && mx < 94) {                        /* loop end +1 */
+            p8_sfx_undo_push();
             sfx_loop_end_set(p8_rom(), cur_sfx, (sfx_loop_end_get(p8_rom(), cur_sfx) + 1) & 31);
             sync_audio_ram(); mark_dirty();
         }
         if (mx >= 100 && mx < 116) preview_toggle();      /* play/stop */
     }
     /* right-click decrements on the same controls */
-    if ((r_now && !(prev_btn & 0x02)) && my >= ROW1_Y && my < ROW2_Y) {
+    if (r_fresh && my >= ROW1_Y && my < ROW2_Y) {
         if (mx >= 44 && mx < 64) {
+            p8_sfx_undo_push();
             sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF);
             sync_audio_ram(); mark_dirty();
         }
         if (mx >= 68 && mx < 80) {
+            p8_sfx_undo_push();
             sfx_loop_start_set(p8_rom(), cur_sfx, (sfx_loop_start_get(p8_rom(), cur_sfx) - 1) & 31);
             sync_audio_ram(); mark_dirty();
         }
         if (mx >= 82 && mx < 94) {
+            p8_sfx_undo_push();
             sfx_loop_end_set(p8_rom(), cur_sfx, (sfx_loop_end_get(p8_rom(), cur_sfx) - 1) & 31);
             sync_audio_ram(); mark_dirty();
         }
@@ -197,6 +247,11 @@ static void sfx_input(void) {
         if (mx >= 30 && mx < 62) cur_wave = (mx - 30) / 4;
         if (mx >= 72 && mx < 104) cur_fx = (mx - 72) / 4;
     }
+
+    if (!tracker_mode && (l_fresh || r_fresh) &&
+        ((my >= PITCH_Y && my < PITCH_Y + PITCH_H) ||
+         (my >= VOL_Y && my < VOL_Y + VOL_H)))
+        p8_sfx_undo_push();
 
     if (!tracker_mode) {
         /* pitch lane: left draw, right erase */
@@ -227,13 +282,13 @@ static void sfx_input(void) {
     if (!tracker_mode) {
         if (ed_kp(K_Q)) set_sfx(cur_sfx - 1);
         if (ed_kp(K_W)) set_sfx(cur_sfx + 1);
-        if (ed_kp(K_MINUS))  { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
-        if (ed_kp(K_EQUALS)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_MINUS))  { p8_sfx_undo_push(); sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_EQUALS)) { p8_sfx_undo_push(); sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
     } else {
         if (ed_kp(K_MINUS))  set_sfx(cur_sfx - 1);
         if (ed_kp(K_EQUALS)) set_sfx(cur_sfx + 1);
-        if (ed_kp(K_LBRACKET)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
-        if (ed_kp(K_RBRACKET)) { sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_LBRACKET)) { p8_sfx_undo_push(); sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) - 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
+        if (ed_kp(K_RBRACKET)) { p8_sfx_undo_push(); sfx_speed_set(p8_rom(), cur_sfx, (sfx_speed_get(p8_rom(), cur_sfx) + 1) & 0xFF); sync_audio_ram(); mark_dirty(); }
 
         /* cursor */
         if (ed_kp(K_UP))    trk_row = (trk_row + 31) & 31;
@@ -248,6 +303,7 @@ static void sfx_input(void) {
                 /* piano entry: set note at cursor, advance row */
                 for (unsigned i = 0; i < sizeof(piano)/sizeof(piano[0]); i++) {
                     if (ed_kp_once(piano[i].key)) {
+                        p8_sfx_undo_push();
                         int pitch = cur_oct * 12 + piano[i].semi;
                         if (pitch > 63) pitch = 63;
                         p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
@@ -267,6 +323,7 @@ static void sfx_input(void) {
                     { K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8 };
                 for (int d = 0; d < 8; d++) {
                     if (ed_kp_once(digits[d])) {
+                        p8_sfx_undo_push();
                         p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
                         int v = d; /* keys 1-8 -> values 0-7 */
                         if (trk_col == 1) n.wave = (uint8_t)v;
@@ -279,6 +336,7 @@ static void sfx_input(void) {
                 }
             }
             if (ed_kp_once(K_DEL)) {
+                p8_sfx_undo_push();
                 p8_note n = sfx_note_get(p8_rom(), cur_sfx, trk_row);
                 n.volume = 0;
                 sfx_note_set(p8_rom(), cur_sfx, trk_row, n);
@@ -286,6 +344,19 @@ static void sfx_input(void) {
             }
         }
     }
+
+    /* clipboard (whole sfx) + undo/redo — work in both modes */
+    if (ctrl && ed_kp_once(K_C)) {
+        memcpy(sfx_clip, p8_rom() + 0x3200 + cur_sfx * 68, 68);
+        sfx_clip_full = true;
+    }
+    if (ctrl && ed_kp_once(K_V) && sfx_clip_full) {
+        p8_sfx_undo_push();
+        memcpy(p8_rom() + 0x3200 + cur_sfx * 68, sfx_clip, 68);
+        sync_audio_ram(); mark_dirty();
+    }
+    if (ctrl && ed_kp(K_Z)) p8_sfx_undo_do();
+    if (ctrl && ed_kp(K_Y)) p8_sfx_undo_redo();
 
     prev_btn = btn;
 }
