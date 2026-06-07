@@ -189,7 +189,24 @@ static void map_input(void) {
                 clamp_view();
             }
         }
-        /* TOOL_FILL/SELECT: Task 4; TOOL_STAMP: Task 5 */
+        else if (tool == TOOL_FILL) {
+            if (l_fresh) {
+                int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
+                map_fill(p8_rom(), c, r, cur_tile);
+                mark_dirty();
+            }
+        } else if (tool == TOOL_SELECT) {
+            int c = view_col + mx / 8, r = view_row + (my - VIEW_Y) / 8;
+            if (l_fresh) { sel_dragging = true; sel_anchor_c = c; sel_anchor_r = r; sel_active = true; }
+            if (sel_dragging && l_now) {
+                sel_c = c < sel_anchor_c ? c : sel_anchor_c;
+                sel_r = r < sel_anchor_r ? r : sel_anchor_r;
+                sel_w = (c > sel_anchor_c ? c - sel_anchor_c : sel_anchor_c - c) + 1;
+                sel_h = (r > sel_anchor_r ? r - sel_anchor_r : sel_anchor_r - r) + 1;
+            }
+            if (sel_dragging && !l_now) sel_dragging = false;
+        }
+        /* TOOL_STAMP: Task 5 */
     }
 
     /* keyboard */
@@ -201,6 +218,26 @@ static void map_input(void) {
     if (ed_kp(K_W)) cur_tile = (cur_tile + 1) & 255;
     if (ed_kp_once(K_LBRACKET)) sheet_page = (sheet_page + 3) & 3;
     if (ed_kp_once(K_RBRACKET)) sheet_page = (sheet_page + 1) & 3;
+
+    bool ctrl = ed_ctrl_held();
+    if (ctrl && ed_kp_once(K_C) && sel_active && sel_w > 0 && sel_h > 0) {
+        clip_w = sel_w; clip_h = sel_h;
+        map_read_region(p8_rom(), sel_c, sel_r, sel_w, sel_h, clip);
+        clip_full = true;
+    }
+    if (ctrl && ed_kp_once(K_X) && sel_active && sel_w > 0 && sel_h > 0) {
+        clip_w = sel_w; clip_h = sel_h;
+        map_read_region(p8_rom(), sel_c, sel_r, sel_w, sel_h, clip);
+        clip_full = true;
+        for (int y = 0; y < sel_h; y++)
+            for (int x = 0; x < sel_w; x++)
+                map_set(p8_rom(), sel_c + x, sel_r + y, 0);
+        mark_dirty();
+    }
+    if (ctrl && ed_kp_once(K_V) && clip_full) {
+        map_write_region(p8_rom(), cur_cx, cur_cy, clip_w, clip_h, clip);
+        mark_dirty();
+    }
 
     prev_btn = btn;
 }
