@@ -573,8 +573,8 @@ static void draw(void) {
         con_sb_geom sb = con_scrollbar_geom(sb_total, sb_vis, sb_max - sb_sy,
                                             CODE_Y, VIS_ROWS * CHAR_H);
         if (sb.visible) {
-            gfx_rectfill(126, CODE_Y, 127, CODE_Y + VIS_ROWS * CHAR_H - 1, 0); /* track */
-            gfx_rectfill(126, sb.y0, 127, sb.y1, 6);                           /* thumb */
+            gfx_rectfill(122, CODE_Y, 127, CODE_Y + VIS_ROWS * CHAR_H - 1, 0); /* track, 6px wide */
+            gfx_rectfill(122, sb.y0, 127, sb.y1, 6);                           /* thumb */
         }
     }
 
@@ -802,7 +802,7 @@ static void code_input(void) {
             if (wheel != 0) scroll_y -= wheel * 3;  /* wheel up -> toward line 0 */
 
             int track_bot = CODE_Y + VIS_ROWS * CHAR_H;   /* exclusive */
-            if (l_fresh && mx >= 126 && my >= CODE_Y && my < track_bot)
+            if (l_fresh && mx >= 122 && my >= CODE_Y && my < track_bot)
                 ed_sb_drag = true;
             if (ed_sb_drag && l_now) {
                 int geom = con_scroll_from_drag(my, sb_total, sb_vis,

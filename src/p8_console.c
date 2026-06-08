@@ -107,7 +107,7 @@ bool p8_console_scrollbar_rect(int *x0, int *y0, int *x1, int *y1) {
     con_sb_geom g = con_scrollbar_geom(con_total_rows(), CON_ROWS, con_scroll,
                                        CON_TRACK_Y0, CON_TRACK_H);
     if (!g.visible) return false;
-    if (x0) *x0 = 126; if (x1) *x1 = 127;
+    if (x0) *x0 = 122; if (x1) *x1 = 127;
     if (y0) *y0 = g.y0; if (y1) *y1 = g.y1;
     return true;
 }
@@ -134,8 +134,8 @@ void p8_console_draw(void) {
     con_sb_geom g = con_scrollbar_geom(total, CON_ROWS, con_scroll,
                                        CON_TRACK_Y0, CON_TRACK_H);
     if (g.visible) {
-        gfx_rectfill(126, 0, 127, 119, 1);          /* track (dark blue) */
-        gfx_rectfill(126, g.y0, 127, g.y1, 6);      /* thumb (light grey) */
+        gfx_rectfill(122, 0, 127, 119, 1);          /* track (dark blue), 6px wide */
+        gfx_rectfill(122, g.y0, 127, g.y1, 6);      /* thumb (light grey) */
     }
 }
 
