@@ -29,6 +29,10 @@ void p8_editor_clear(void);
 // Set the editor's file path without loading (png carts: save target name).
 void p8_editor_set_path(const char *path);
 
+/* Populate the editor buffer directly from a source string (e.g. the
+   decompressed code of a .p8.png cart). Does not change the editor path. */
+void p8_editor_set_text(const char *src, int len);
+
 // Save the editor buffer. If path is non-NULL/non-empty, sets the filename first.
 // Adds .p8 extension if missing. Returns true on success.
 bool p8_editor_save(const char *path);

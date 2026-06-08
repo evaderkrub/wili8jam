@@ -618,19 +618,19 @@ int p8_cart_load(lua_State *L, const char *path) {
     p8_editor_music_reset();
     p8_editor_map_reset();
 
-    // Free lua code — we only loaded data sections
-    tlsf_free(cart_tlsf, lua_code);
-
-    // Load code into editor buffer (.p8 only — .p8.png code is compressed)
+    // Load code into the editor buffer so the code tab shows the cart source.
     if (!is_p8png(path)) {
-        p8_editor_load(path);
+        p8_editor_load(path);                 // reads the .p8 file's __lua__ section
     } else {
-        /* PNG carts: clear the editor buffer so run() doesn't execute stale
-           code from a previously loaded cart. Set the path so save() writes
-           to <name>.p8 (the extension rewrite happens in p8_editor_save). */
-        p8_editor_clear();
+        /* PNG carts: the decompressed source IS available here — put it in the
+           editor (it was previously discarded). save() still writes <name>.p8
+           via the path set below + the .p8.png->.p8 rewrite in p8_editor_save. */
+        p8_editor_set_text(lua_code, (int)lua_len);
         p8_editor_set_path(path);
     }
+
+    // Free the decompressed code (used above for PNG carts).
+    tlsf_free(cart_tlsf, lua_code);
 
     printf("Loaded: %s\n", path);
     p8_console_printf("loaded %s\n", path);

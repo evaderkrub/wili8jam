@@ -935,6 +935,51 @@ void p8_editor_clear(void) {
     cache_rebuild();
 }
 
+void p8_editor_set_text(const char *src, int len) {
+    if (!ensure_allocated()) return;
+
+    if (!src || len <= 0) {
+        text_len = 0;
+        text[0] = '\0';
+        cur_pos = cur_row = cur_col = scroll_y = scroll_x = want_col = 0;
+        sel_active = false;
+        ed_dirty = false;
+        p8_editor_shell_set_dirty(false);
+        cache_rebuild();
+        return;
+    }
+
+    // Normalize: skip \r, convert \t to space (same as load_file)
+    // First pass: count the normalized length so we can realloc if needed
+    int norm_len = 0;
+    for (int i = 0; i < len; i++) {
+        if (src[i] == '\r') continue;
+        norm_len++;
+    }
+
+    if (norm_len >= text_cap) {
+        int nc = norm_len + 1024;
+        if (nc > TEXT_MAX) nc = TEXT_MAX;
+        char *nb = (char *)tlsf_realloc(ed_tlsf, text, nc);
+        if (nb) { text = nb; text_cap = nc; }
+    }
+
+    // Second pass: copy with normalization, capped at text_cap
+    int w = 0;
+    for (int i = 0; i < len && w < text_cap; i++) {
+        if (src[i] == '\r') continue;
+        if (src[i] == '\t') { text[w++] = ' '; continue; }
+        text[w++] = src[i];
+    }
+    text_len = w;
+
+    cur_pos = cur_row = cur_col = scroll_y = scroll_x = want_col = 0;
+    sel_active = false;
+    ed_dirty = false;
+    p8_editor_shell_set_dirty(false);
+    cache_rebuild();
+}
+
 void p8_editor_set_path(const char *path) {
     if (!ensure_allocated()) return;
     snprintf(ed_path, sizeof(ed_path), "%s", path ? path : "");
