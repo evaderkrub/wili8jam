@@ -797,8 +797,8 @@ static void code_input(void) {
         int sb_total = line_cache_count, sb_vis = VIS_ROWS;
         int sb_max = sb_total - sb_vis; if (sb_max < 0) sb_max = 0;
 
+        int wheel = input_mouse_wheel();            /* always consume to avoid banked delta */
         if (my > 5 && sb_max > 0) {                 /* y<=5 belongs to the shell tab bar */
-            int wheel = input_mouse_wheel();
             if (wheel != 0) scroll_y -= wheel * 3;  /* wheel up -> toward line 0 */
 
             int track_bot = CODE_Y + VIS_ROWS * CHAR_H;   /* exclusive */
