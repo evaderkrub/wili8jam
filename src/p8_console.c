@@ -6,6 +6,7 @@
  */
 
 #include "p8_console.h"
+#include "p8_console_scroll.h"
 #include "gfx.h"
 #include "lua.h"
 #include "lauxlib.h"
@@ -17,12 +18,19 @@
 // Console dimensions (using 4x6 font)
 #define CON_COLS 32    // 128 / 4 = 32 chars per line (4px = 3px glyph + 1px gap)
 #define CON_ROWS 20    // 120px / 6 = 20 lines, leaving room for input line
-#define CON_BUF_ROWS 64 // ring buffer size (keep scrollback)
+#define CON_BUF_ROWS 256 // ring buffer size (keep scrollback)
 
 static char con_buf[CON_BUF_ROWS][CON_COLS + 1];
 static int con_head = 0;    // next row to write
 static int con_count = 0;   // total rows written (for scroll position)
 static int con_cursor_x = 0; // cursor X within current line
+static int con_scroll = 0;       /* rows scrolled up from live bottom (0 = latest) */
+#define CON_TRACK_Y0 0
+#define CON_TRACK_H  120         /* console text area y0..119 */
+static int con_total_rows(void) {
+    int t = con_count + 1;       /* committed newlines + current line */
+    return t < CON_BUF_ROWS ? t : CON_BUF_ROWS;
+}
 
 // Console colors
 static int con_bg_color = 0;   // black (can be changed by cls)
@@ -34,6 +42,7 @@ void p8_console_init(void) {
     con_head = 0;
     con_count = 0;
     con_cursor_x = 0;
+    con_scroll = 0;
 }
 
 static void con_newline(void) {
@@ -45,6 +54,7 @@ static void con_newline(void) {
 
 void p8_console_print(const char *str) {
     if (!str) return;
+    con_scroll = 0;
 
     while (*str) {
         if (*str == '\n') {
@@ -74,30 +84,58 @@ void p8_console_clear(void) {
     con_head = 0;
     con_count = 0;
     con_cursor_x = 0;
+    con_scroll = 0;
 }
 
 void p8_console_set_bg(int color) {
     con_bg_color = color & 0xF;
 }
 
+void p8_console_scroll(int delta) {
+    con_scroll = con_scroll_clamp(con_scroll + delta, con_total_rows(), CON_ROWS);
+}
+void p8_console_scroll_page(int dir) {
+    /* dir -1 = PgUp (older), +1 = PgDn (newer) */
+    p8_console_scroll(-dir * (CON_ROWS - 1));
+}
+void p8_console_scroll_home(void) {
+    con_scroll = con_scroll_clamp(CON_BUF_ROWS, con_total_rows(), CON_ROWS); /* oldest */
+}
+void p8_console_scroll_end(void) { con_scroll = 0; }
+
+bool p8_console_scrollbar_rect(int *x0, int *y0, int *x1, int *y1) {
+    con_sb_geom g = con_scrollbar_geom(con_total_rows(), CON_ROWS, con_scroll,
+                                       CON_TRACK_Y0, CON_TRACK_H);
+    if (!g.visible) return false;
+    if (x0) *x0 = 126; if (x1) *x1 = 127;
+    if (y0) *y0 = g.y0; if (y1) *y1 = g.y1;
+    return true;
+}
+void p8_console_drag_to(int mouse_y) {
+    con_scroll = con_scroll_from_drag(mouse_y, con_total_rows(), CON_ROWS,
+                                      CON_TRACK_Y0, CON_TRACK_H);
+}
+
 void p8_console_draw(void) {
     gfx_cls(con_bg_color);
 
-    // Calculate which rows to show (most recent CON_ROWS lines)
-    int start;
-    int visible = con_count + 1; // +1 for the current partial line
-    if (visible > CON_ROWS) visible = CON_ROWS;
+    int total = con_total_rows();
+    int visible = total < CON_ROWS ? total : CON_ROWS;
 
     for (int i = 0; i < visible; i++) {
-        // Calculate ring buffer index
-        int row_idx = con_head - (visible - 1 - i);
-        if (row_idx < 0) row_idx += CON_BUF_ROWS;
-        row_idx %= CON_BUF_ROWS;
-
+        /* bottom visible row is (con_head - con_scroll) */
+        int row_idx = con_head - con_scroll - (visible - 1 - i);
+        row_idx = ((row_idx % CON_BUF_ROWS) + CON_BUF_ROWS) % CON_BUF_ROWS;
         int y = i * 6;
-        if (con_buf[row_idx][0] != '\0') {
+        if (con_buf[row_idx][0] != '\0')
             gfx_print_w(con_buf[row_idx], 0, y, CON_FG_COLOR, 4);
-        }
+    }
+
+    con_sb_geom g = con_scrollbar_geom(total, CON_ROWS, con_scroll,
+                                       CON_TRACK_Y0, CON_TRACK_H);
+    if (g.visible) {
+        gfx_rectfill(126, 0, 127, 119, 1);          /* track (dark blue) */
+        gfx_rectfill(126, g.y0, 127, g.y1, 6);      /* thumb (light grey) */
     }
 }
 
