@@ -2444,6 +2444,23 @@ void p8_register_api(lua_State *L) {
         "  end "
         "end"
     );
+
+    /* PICO-8 0.2.x string character indexing: s[i] returns the i-th character
+     * (1-based) as a 1-char string. Standard Lua leaves __index pointing at the
+     * string library, so numeric keys yield nil; carts use s[i] to walk a
+     * string (e.g. baba_demake reads a packed pixel string). Extend the string
+     * metatable's __index to map numbers to sub(s,i,i) while still resolving
+     * method names (s:sub(), #s, etc.) through the string library. */
+    luaL_dostring(L,
+        "do "
+        "  local strlib = string "
+        "  local sub = string.sub "
+        "  getmetatable('').__index = function(s, k) "
+        "    if type(k) == 'number' then return sub(s, k, k) end "
+        "    return strlib[k] "
+        "  end "
+        "end"
+    );
 }
 
 // ============================================================
