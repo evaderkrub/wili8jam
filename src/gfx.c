@@ -601,6 +601,14 @@ static inline void draw_char_bg(int x, int y, int w, int bg_col) {
         }
 }
 
+// P8SCII \f (chr 12) foreground-color parameter: '0'-'9' -> 0-9, 'a'-'z'/'A'-'Z' -> 10+.
+static inline int p8scii_color_digit(unsigned char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+    return c & 0xF;
+}
+
 void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
     uint8_t col = c & 0xF;
     int bg_col = -1; // -1 = no background, 0-15 = draw bg rect
@@ -610,7 +618,16 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
 
         // P8SCII control codes (bytes 1-15, excluding newline 10)
         if (ch >= 1 && ch <= 15 && ch != '\n') {
-            col = ch & 0xF;
+            if (ch == 12) {            // \f : foreground color = NEXT char
+                str++;
+                if (*str) { col = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
+                continue;
+            }
+            if (ch == 14 || ch == 15) { // font toggle (no custom font) — no-op
+                str++;
+                continue;
+            }
+            col = ch & 0xF;            // legacy: bare low byte sets color
             str++;
             continue;
         }
@@ -780,7 +797,11 @@ int gfx_text_width(const char *str, int char_w) {
     int w = 0;
     while (*str) {
         unsigned char ch = (unsigned char)*str;
-        if (ch >= 1 && ch <= 15 && ch != '\n') { str++; continue; }
+        if (ch >= 1 && ch <= 15 && ch != '\n') {
+            str++;
+            if (ch == 12 && *str) str++; // \f consumes its color digit
+            continue;
+        }
         if (ch == '\n') break;
         // P8SCII command prefix: handle cursor movement for width calc
         if (ch == 127) {
