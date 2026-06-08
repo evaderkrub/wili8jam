@@ -1486,6 +1486,18 @@ static int p8_stat(lua_State *L) {
     case 100: // Breadcrumb / cart ID (not supported)
         lua_pushstring(L, "");
         break;
+    // Devkit keyboard (not tracked). These are BOOLEAN queries — they must
+    // return false, not 0: in Lua 0 is truthy, so a cart gating on
+    // `if stat(28,key)` / `if stat(30)` would misfire. (baba_demake checks
+    // `stat(28,23)` ["t" to return to title] every game frame; returning 0
+    // made it bounce straight back to the title the instant a level started.)
+    case 28: // is raw key (arg2) currently held
+    case 30: // keyboard key available
+        lua_pushboolean(L, 0);
+        break;
+    case 31: // read next typed character (none)
+        lua_pushstring(L, "");
+        break;
     default:
         lua_pushinteger(L, 0);
         break;
