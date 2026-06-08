@@ -646,6 +646,12 @@ static int p8_circfill(lua_State *L) {
     if (!lua_isnoneornil(L, 4)) p8_draw_color = c & 0xF;
     if (r < 0) return 0;
 
+    /* PICO-8 0.2.x inverted fill: with (peek(0x5f34)&2) and the color carrying
+     * the enable (0x1000) + invert (0x0800) bits, the fill is complemented —
+     * pixels OUTSIDE the circle (within clip) are drawn instead of inside.
+     * Carts use this to mask a circular region (e.g. a snow globe). */
+    bool inverted = (p8_mem[0x5f34] & 0x2) && (c & 0x1000) && (c & 0x0800);
+
     /* Hoist camera + palette + clip out of the per-row Bresenham loop. */
     cx -= p8_camera_x;
     cy -= p8_camera_y;
@@ -656,6 +662,24 @@ static int p8_circfill(lua_State *L) {
     if (cx1 > GFX_WIDTH)  cx1 = GFX_WIDTH;
     if (cy1 > GFX_HEIGHT) cy1 = GFX_HEIGHT;
     int col = p8_draw_pal[c & 0xF];
+
+    if (inverted) {
+        uint8_t *fb = gfx_get_fb();
+        long long r2 = (long long)r * r;
+        for (int py = cy0; py < cy1; py++) {
+            long long dy = py - cy;
+            long long dy2 = dy * dy;
+            for (int px = cx0; px < cx1; px++) {
+                long long dx = px - cx;
+                if (dx * dx + dy2 <= r2) continue;   /* inside circle → keep */
+                if (p8_fill_check(px, py)) continue;
+                int idx = py * (GFX_WIDTH / 2) + (px >> 1);
+                if (px & 1) fb[idx] = (uint8_t)((fb[idx] & 0x0F) | (col << 4));
+                else        fb[idx] = (uint8_t)((fb[idx] & 0xF0) | col);
+            }
+        }
+        return 0;
+    }
 
     if (r == 0) {
         if (cx >= cx0 && cx < cx1 && cy >= cy0 && cy < cy1 && !p8_fill_check(cx, cy)) {
