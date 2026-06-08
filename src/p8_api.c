@@ -1378,6 +1378,12 @@ static int p8_time(lua_State *L) {
 }
 
 static int p8_stat(lua_State *L) {
+    /* PICO-8's stat() is lenient about its index. Carts use
+     * `(obj.type.update or stat)(obj)` as a throwaway no-op when an object has
+     * no update/init method — so stat() is called with a table and the result
+     * discarded. A non-numeric index must not error; return 0 (matching the
+     * unknown-index default below). */
+    if (!lua_isnumber(L, 1)) { lua_pushinteger(L, 0); return 1; }
     int n = (int)luaL_checkinteger(L, 1);
     switch (n) {
     case 0: // Memory usage (KB)
