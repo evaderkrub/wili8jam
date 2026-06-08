@@ -785,6 +785,10 @@ static void code_enter(void) {
 }
 
 static void code_input(void) {
+    /* Track the caret so the cursor-follow scroll (ensure_visible) only fires
+       when the keyboard actually moved it — otherwise it would snap the view
+       back every frame and defeat mouse-wheel/drag scrolling. */
+    int pos_before = cur_pos;
     // --- Mouse: wheel scroll + draggable scrollbar (vertical) ---
     {
         static unsigned char ed_prev_btn = 0;
@@ -936,7 +940,9 @@ static void code_input(void) {
         }
     }
 
-    ensure_visible();
+    /* Only follow the caret when it moved (keyboard); leave mouse-scrolled
+       view position alone so wheel/drag scrolling persists. */
+    if (cur_pos != pos_before) ensure_visible();
 }
 
 static const p8_ed_module code_module = {
