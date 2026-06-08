@@ -411,6 +411,10 @@ static bool call_global(lua_State *L, const char *name) {
     return true;
 }
 
+// Optional per-frame break hook (see p8_cart.h). NULL = no hook.
+static int (*s_loop_break_cb)(void) = NULL;
+void p8_set_loop_break_cb(int (*cb)(void)) { s_loop_break_cb = cb; }
+
 // Internal game loop — shared by gameloop (with _init) and resume (without _init)
 static void cart_gameloop_inner(lua_State *L) {
     // Determine frame rate: 60fps if _update60 exists, else 30fps
@@ -442,6 +446,10 @@ static void cart_gameloop_inner(lua_State *L) {
             printf("ESC pressed, stopping cart\n");
             break;
         }
+
+        // Host-supplied break hook (playlist time-box / F4 flag, etc.)
+        if (s_loop_break_cb && s_loop_break_cb())
+            break;
 
         // Call _update or _update60
         if (!call_global(L, update_fn))

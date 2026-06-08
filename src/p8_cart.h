@@ -44,6 +44,13 @@ int p8_cart_run_rom(lua_State *L);
 // Resume a stopped game loop without calling _init().
 void p8_cart_gameloop_resume(lua_State *L);
 
+// Optional per-frame break hook for the game loop. When set, the callback runs
+// once per frame (right after the ESC check); returning nonzero breaks the loop
+// immediately, exactly as if ESC were pressed. Used by the SDL host's
+// `playlist` mode to time-box each cart and watch for the F4 flag key.
+// Pass NULL to clear. The hook is global and persists across carts.
+void p8_set_loop_break_cb(int (*cb)(void));
+
 // Register cart-related Lua globals (load, reset, run).
 void p8_cart_register(lua_State *L);
 
