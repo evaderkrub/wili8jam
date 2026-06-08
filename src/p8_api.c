@@ -47,7 +47,7 @@ static lua_Number p8_num(lua_State *L, int idx) {
 // PICO-8 Virtual Memory (32KB)
 // ============================================================
 
-#define P8_MEM_SIZE     0x8000
+#define P8_MEM_SIZE     0x10000   /* 64KB: 0x0000-0x7FFF std + 0x8000-0xFFFF user RAM (PICO-8 0.2.x) */
 
 // Memory map offsets
 #define P8_SPRITE_LO    0x0000  // 0x0000-0x0FFF: sprite sheet lower
@@ -146,6 +146,25 @@ static inline void p8_pixel(int x, int y, int c) {
     if (p8_fill_check(x, y)) return;
     c = p8_draw_pal[c & 0xF];
     gfx_pset(x, y, c);
+}
+
+/* Spritesheet-source base: PICO-8 0.2.x lets carts repoint where spr/sspr/tline
+ * read sprite pixels, via the high byte at 0x5f54 (value << 8). Default 0 →
+ * 0x0000 (the normal sheet). Masked to the 64KB address space. */
+static inline uint8_t p8_gfx_src_byte(int addr) {
+    return p8_mem[((((int)p8_mem[0x5f54]) << 8) + addr) & 0xFFFF];
+}
+
+/* Draw-target redirect: PICO-8 0.2.x lets carts repoint where draw ops write,
+ * via the high byte at 0x5f55 (value << 8) — used for offscreen rendering.
+ * The screen is aliased into p8_mem at 0x6000 and every primitive writes
+ * through the gfx framebuffer pointer, so a redirect is just repointing it.
+ * Clamped so the 8KB framebuffer stays inside the 64KB pool (max base 0xe000;
+ * a value of 0 keeps drawing to the screen, matching default behaviour). */
+static void p8_apply_draw_target(void) {
+    int base = (int)p8_mem[0x5f55] << 8;
+    if (base == 0 || base > P8_MEM_SIZE - 0x2000) base = P8_SCREEN;
+    gfx_set_fb(p8_mem + base);
 }
 
 /* Byte-fill horizontal span helper.
@@ -798,7 +817,7 @@ static int p8_spr(lua_State *L) {
             // Sprite sheet: 2 pixels per byte, row-major, 64 bytes per row
             if (src_x < 0 || src_x >= 128 || src_y < 0 || src_y >= 128) continue;
             int addr = (src_y * 64) + (src_x / 2);
-            uint8_t byte = p8_mem[addr];
+            uint8_t byte = p8_gfx_src_byte(addr);
             int c = (src_x & 1) ? ((byte >> 4) & 0xF) : (byte & 0xF);
             // Check transparency
             if (p8_palt_mask & (1 << c)) continue;
@@ -829,7 +848,7 @@ static int p8_sspr(lua_State *L) {
             int src_y = sy + (flip_y ? (sh - 1 - py * sh / dh) : (py * sh / dh));
             if (src_x < 0 || src_x >= 128 || src_y < 0 || src_y >= 128) continue;
             int addr = (src_y * 64) + (src_x / 2);
-            uint8_t byte = p8_mem[addr];
+            uint8_t byte = p8_gfx_src_byte(addr);
             int c = (src_x & 1) ? ((byte >> 4) & 0xF) : (byte & 0xF);
             if (p8_palt_mask & (1 << c)) continue;
             p8_pixel(dx + px, dy + py, c);
@@ -1604,7 +1623,7 @@ static int p8_tline(lua_State *L) {
         ty = (tile / 16) * 8 + py;
         {
             int saddr = ty * 64 + tx / 2;
-            uint8_t byte = p8_mem[saddr];
+            uint8_t byte = p8_gfx_src_byte(saddr);
             int c = (tx & 1) ? ((byte >> 4) & 0xF) : (byte & 0xF);
             if (!(p8_palt_mask & (1 << c)))
                 p8_pixel(x, y, c);
@@ -1999,8 +2018,10 @@ static int p8_poke(lua_State *L) {
     int nargs = lua_gettop(L);
     for (int i = 2; i <= nargs; i++) {
         int a = addr + (i - 2);
-        if (a >= 0 && a < P8_MEM_SIZE)
+        if (a >= 0 && a < P8_MEM_SIZE) {
             p8_mem[a] = (uint8_t)(int)p8_num(L, i);
+            if (a == 0x5f55) p8_apply_draw_target();   /* repoint framebuffer */
+        }
     }
     return 0;
 }
@@ -2212,6 +2233,10 @@ void p8_reset_draw_state(void) {
     /* Clear memory-mapped draw state for camera */
     p8_mem[0x5f28] = 0; p8_mem[0x5f29] = 0;
     p8_mem[0x5f2a] = 0; p8_mem[0x5f2b] = 0;
+    /* Reset spritesheet-source (0x5f54) and draw-target (0x5f55) redirects so
+     * a fresh cart draws to/from the normal sheet and screen. */
+    p8_mem[0x5f54] = 0; p8_mem[0x5f55] = 0;
+    gfx_set_fb(p8_mem + P8_SCREEN);
     p8_clip_x = 0;
     p8_clip_y = 0;
     p8_clip_w = 128;
