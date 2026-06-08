@@ -14,6 +14,7 @@
 #include "p8_cart.h"
 #include "p8_console.h"
 #include "p8_rom.h"
+#include "p8_console_scroll.h"
 #include "gfx.h"
 #include "input.h"
 #include "fatfs/ff.h"
@@ -563,6 +564,20 @@ static void draw(void) {
         }
     }
 
+    // --- Vertical scrollbar (right edge of the code area) ---
+    {
+        int sb_total = line_cache_count;
+        int sb_vis   = VIS_ROWS;
+        int sb_max   = sb_total - sb_vis; if (sb_max < 0) sb_max = 0;
+        int sb_sy    = scroll_y; if (sb_sy < 0) sb_sy = 0; if (sb_sy > sb_max) sb_sy = sb_max;
+        con_sb_geom sb = con_scrollbar_geom(sb_total, sb_vis, sb_max - sb_sy,
+                                            CODE_Y, VIS_ROWS * CHAR_H);
+        if (sb.visible) {
+            gfx_rectfill(126, CODE_Y, 127, CODE_Y + VIS_ROWS * CHAR_H - 1, 0); /* track */
+            gfx_rectfill(126, sb.y0, 127, sb.y1, 6);                           /* thumb */
+        }
+    }
+
     // --- Status bar ---
     gfx_rectfill(0, 121, 127, 127, 2);
     gfx_print_w("esc:terminal", 1, STATUS_Y, 6, CHAR_W);
@@ -770,6 +785,38 @@ static void code_enter(void) {
 }
 
 static void code_input(void) {
+    // --- Mouse: wheel scroll + draggable scrollbar (vertical) ---
+    {
+        static unsigned char ed_prev_btn = 0;
+        static bool ed_sb_drag = false;
+        unsigned char btn = input_mouse_buttons();
+        bool l_now = (btn & 1) != 0;
+        bool l_fresh = l_now && !(ed_prev_btn & 1);
+        int mx = input_mouse_x(), my = input_mouse_y();
+
+        int sb_total = line_cache_count, sb_vis = VIS_ROWS;
+        int sb_max = sb_total - sb_vis; if (sb_max < 0) sb_max = 0;
+
+        if (my > 5 && sb_max > 0) {                 /* y<=5 belongs to the shell tab bar */
+            int wheel = input_mouse_wheel();
+            if (wheel != 0) scroll_y -= wheel * 3;  /* wheel up -> toward line 0 */
+
+            int track_bot = CODE_Y + VIS_ROWS * CHAR_H;   /* exclusive */
+            if (l_fresh && mx >= 126 && my >= CODE_Y && my < track_bot)
+                ed_sb_drag = true;
+            if (ed_sb_drag && l_now) {
+                int geom = con_scroll_from_drag(my, sb_total, sb_vis,
+                                                CODE_Y, VIS_ROWS * CHAR_H);
+                scroll_y = sb_max - geom;
+            }
+        }
+        if (!l_now) ed_sb_drag = false;
+
+        if (scroll_y < 0) scroll_y = 0;
+        if (scroll_y > sb_max) scroll_y = sb_max;
+        ed_prev_btn = btn;
+    }
+
     bool ctrl = ed_ctrl_held();
     bool alt = input_key(K_LALT) || input_key(K_RALT);
 
