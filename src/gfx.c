@@ -681,8 +681,9 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
     while (*str) {
         unsigned char ch = (unsigned char)*str;
 
-        // P8SCII control codes (bytes 1-15, excluding newline 10)
-        if (ch >= 1 && ch <= 15 && ch != '\n') {
+        // P8SCII control codes (bytes 1-15, excluding newline 10 and chr(6),
+        // the special-command prefix, handled below alongside chr(127))
+        if (ch >= 1 && ch <= 15 && ch != '\n' && ch != 6) {
             if (ch == 12) {            // \f : foreground color = NEXT char
                 str++;
                 if (*str) { col = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
@@ -704,8 +705,9 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
             continue;
         }
 
-        // P8SCII command prefix (byte 127): next byte is the command
-        if (ch == 127) {
+        // P8SCII command prefix: PICO-8 uses chr(6) ("\^"); wili8c's preprocessor
+        // also emits chr(127). Both introduce a single command byte.
+        if (ch == 127 || ch == 6) {
             str++;
             if (*str) {
                 unsigned char cmd = (unsigned char)*str;
@@ -861,14 +863,15 @@ int gfx_text_width(const char *str, int char_w) {
     int sw = 1;     // P8SCII \^w wide-text scale
     while (*str) {
         unsigned char ch = (unsigned char)*str;
-        if (ch >= 1 && ch <= 15 && ch != '\n') {
+        if (ch >= 1 && ch <= 15 && ch != '\n' && ch != 6) {
             str++;
             if (ch == 12 && *str) str++; // \f consumes its color digit
             continue;
         }
         if (ch == '\n') break;
         // P8SCII command prefix: handle cursor movement for width calc
-        if (ch == 127) {
+        // (chr(6) = PICO-8 "\^", chr(127) = wili8c preprocessor form)
+        if (ch == 127 || ch == 6) {
             str++;
             if (*str) {
                 unsigned char cmd = (unsigned char)*str;
