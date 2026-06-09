@@ -42,6 +42,10 @@ uint8_t *gfx_get_fb(void);
 // Pass NULL to disable (identity mapping). The pointer must remain valid.
 void gfx_set_display_pal(const uint8_t *pal);
 
+// Give the text renderer a pointer to the 64KB PICO-8 memory so it can read the
+// custom-font sheet (0x5600) and its enable flag (0x5f58). Pointer must stay valid.
+void gfx_set_p8_mem(const uint8_t *mem);
+
 // Lua library opener
 int luaopen_gfx(lua_State *L);
 

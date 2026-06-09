@@ -24,6 +24,13 @@ static uint16_t fb_dvi[GFX_WIDTH * GFX_HEIGHT];
 // Display palette: if set, maps framebuffer color → display color before palette lookup
 static const uint8_t *gfx_disp_pal = NULL;
 
+// Pointer to the 64KB PICO-8 memory (set by p8_init via gfx_set_p8_mem). Lets text
+// rendering read the custom-font sheet at 0x5600 and its enable flag at 0x5f58.
+static const uint8_t *g_p8_mem = NULL;
+static inline int custom_font_on(void) {
+    return g_p8_mem && (g_p8_mem[0x5f58] & 1);
+}
+
 // Current default draw color
 static int draw_color = 7; // white
 
@@ -671,6 +678,23 @@ static void draw_glyph4(int x, int y, const uint8_t *glyph, int col,
     }
 }
 
+// Draw a custom-font glyph: 8 rows x up to 8 cols, bit 0 = leftmost pixel (PICO-8
+// custom-font convention, same as the built-in font / sprites). Scaled by sw/sh.
+static void draw_custom_glyph(int x, int y, const uint8_t *glyph, int col, int sw, int sh) {
+    for (int row = 0; row < 8; row++) {
+        uint8_t bits = glyph[row];
+        for (int ci = 0; ci < 8; ci++) {
+            if (!(bits & (1 << ci))) continue;
+            for (int yy = 0; yy < sh; yy++)
+                for (int xx = 0; xx < sw; xx++) {
+                    int bx = x + ci * sw + xx;
+                    int by = y + row * sh + yy;
+                    if (in_bounds(bx, by)) pset_fast(bx, by, col);
+                }
+        }
+    }
+}
+
 void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
     uint8_t col = c & 0xF;
     int bg_col = -1; // -1 = no background, 0-15 = draw bg rect
@@ -701,7 +725,8 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
         if (ch == '\n') {
             str++;
             x = ox;
-            y += 6 * sh;     // tall text → taller line height
+            // custom font sets its own line height (0x5602); else 6px (x tall scale)
+            y += (custom_font_on() ? g_p8_mem[0x5602] : 6) * sh;
             continue;
         }
 
@@ -746,6 +771,22 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
                     default: break;
                 }
             }
+            continue;
+        }
+
+        // Custom font (cart poked glyphs to 0x5600, enabled via 0x5f58 bit0):
+        // every printable byte is drawn from the cart's glyph sheet. Header:
+        // 0x5600 width, 0x5601 wide(>=128) width, 0x5602 height, 0x5603/4 x/y
+        // offset (signed), glyph for char c at 0x5600 + c*8 (8 bytes).
+        if (custom_font_on()) {
+            str++;
+            const uint8_t *m = g_p8_mem;
+            int adv = ((int)m[(ch >= 128) ? 0x5601 : 0x5600]) * sw;
+            int fox = (int8_t)m[0x5603];
+            int foy = (int8_t)m[0x5604];
+            if (bg_col >= 0) draw_char_bg(x, y, adv, bg_col);
+            draw_custom_glyph(x + fox, y + foy, m + 0x5600 + ch * 8, col, sw, sh);
+            x += adv;
             continue;
         }
 
@@ -896,6 +937,13 @@ int gfx_text_width(const char *str, int char_w) {
             }
             continue;
         }
+        // Custom font: advance by the cart's glyph width (matches gfx_print_w),
+        // so print()'s returned width / centering stays correct.
+        if (custom_font_on()) {
+            str++;
+            w += ((int)g_p8_mem[(ch >= 128) ? 0x5601 : 0x5600]) * sw;
+            continue;
+        }
         // P8SCII special display chars (16-31)
         if (ch >= 16 && ch <= 31) { str++; w += char_w * sw; continue; }
         if (ch >= 0xC0) {
@@ -943,6 +991,10 @@ uint8_t *gfx_get_fb(void) {
 
 void gfx_set_display_pal(const uint8_t *pal) {
     gfx_disp_pal = pal;
+}
+
+void gfx_set_p8_mem(const uint8_t *mem) {
+    g_p8_mem = mem;
 }
 
 // --- Lua bindings ---

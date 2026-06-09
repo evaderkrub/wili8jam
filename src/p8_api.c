@@ -2165,12 +2165,20 @@ static int p8_poke4(lua_State *L) {
     for (int i = 2; i <= nargs; i++) {
         int a = addr + (i - 2) * 4;
         if (a >= 0 && a + 3 < P8_MEM_SIZE) {
-            /* Convert from float to 16.16 fixed-point raw 32-bit */
-            int32_t val = (int32_t)(p8_num(L, i) * 65536.0);
+            /* Convert from float to the raw 16.16 fixed-point 32-bit pattern.
+             * The pattern can exceed INT32 range (e.g. 0x8180.208 -> 0x81802080),
+             * so go through int64 and wrap to 32 bits; a direct (int32_t) cast is
+             * signed-overflow UB and produced 0x80000000 (broke poke4 to 0x5f55/
+             * 0x5f58 for offscreen-font carts like cattlecrisis-1). */
+            uint32_t val = (uint32_t)(int64_t)(p8_num(L, i) * 65536.0);
             p8_mem[a]   = val & 0xFF;
             p8_mem[a+1] = (val >> 8) & 0xFF;
             p8_mem[a+2] = (val >> 16) & 0xFF;
             p8_mem[a+3] = (val >> 24) & 0xFF;
+            // If this 4-byte write covered the draw-target byte (0x5f55), repoint
+            // the framebuffer — matches p8_poke (carts set it via poke4, e.g.
+            // poke4(0x5f55,...) for offscreen logo rendering).
+            if (a <= 0x5f55 && a + 3 >= 0x5f55) p8_apply_draw_target();
         }
     }
     return 0;
@@ -2281,6 +2289,8 @@ void p8_init(tlsf_t tlsf) {
     }
     // Connect display palette to gfx_flip() for screen-level palette swaps
     gfx_set_display_pal(p8_display_pal);
+    // Let the text renderer read the custom-font sheet (0x5600) + flag (0x5f58)
+    gfx_set_p8_mem(p8_mem);
     p8_palt_mask = 0x0001; // color 0 transparent
     p8_fill_pattern = 0;
     p8_fill_transparent = false;
