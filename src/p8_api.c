@@ -1342,7 +1342,13 @@ static int p8_tostr(lua_State *L) {
 }
 
 static int p8_tonum(lua_State *L) {
-    if (lua_isnumber(L, 1)) {
+    /* Only pass through values that are *already* the number type. NOT
+     * lua_isnumber(), which is also true for numeric STRINGS ("1", "0.25")
+     * — lua_pushvalue would then return the string verbatim, so tonum("1")
+     * yields the string "1" instead of the number 1. Real PICO-8 always
+     * returns a number; a string result breaks comparisons like tonum(x)>0.5
+     * (no string->number coercion in comparisons) — mouse_required-1. */
+    if (lua_type(L, 1) == LUA_TNUMBER) {
         lua_pushvalue(L, 1);
         return 1;
     }
