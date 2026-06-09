@@ -609,9 +609,47 @@ static inline int p8scii_color_digit(unsigned char c) {
     return c & 0xF;
 }
 
+/* Draw a 4x6 font glyph at (x,y), scaled by (sw,sh), in color `col`.
+ * If `outline` >= 0, the glyph silhouette is first stamped offset in all 8
+ * directions in the outline color, then the glyph drawn on top (P8SCII \^o). */
+static void draw_glyph4(int x, int y, const uint8_t *glyph, int col,
+                        int sw, int sh, int outline) {
+    if (outline >= 0) {
+        static const int dxs[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
+        static const int dys[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
+        for (int d = 0; d < 8; d++)
+            for (int row = 0; row < 6; row++) {
+                uint8_t bits = glyph[row];
+                for (int ci = 0; ci < 4; ci++) {
+                    if (!(bits & (1 << ci))) continue;
+                    for (int yy = 0; yy < sh; yy++)
+                        for (int xx = 0; xx < sw; xx++) {
+                            int bx = x + dxs[d] + ci * sw + xx;
+                            int by = y + dys[d] + row * sh + yy;
+                            if (in_bounds(bx, by)) pset_fast(bx, by, outline);
+                        }
+                }
+            }
+    }
+    for (int row = 0; row < 6; row++) {
+        uint8_t bits = glyph[row];
+        for (int ci = 0; ci < 4; ci++) {
+            if (!(bits & (1 << ci))) continue;
+            for (int yy = 0; yy < sh; yy++)
+                for (int xx = 0; xx < sw; xx++) {
+                    int bx = x + ci * sw + xx;
+                    int by = y + row * sh + yy;
+                    if (in_bounds(bx, by)) pset_fast(bx, by, col);
+                }
+        }
+    }
+}
+
 void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
     uint8_t col = c & 0xF;
     int bg_col = -1; // -1 = no background, 0-15 = draw bg rect
+    int sw = 1, sh = 1;     // P8SCII \^w (wide) / \^t (tall) scale
+    int outline = -1;       // P8SCII \^o outline color (-1 = off)
     int ox = x;
     while (*str) {
         unsigned char ch = (unsigned char)*str;
@@ -635,7 +673,7 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
         if (ch == '\n') {
             str++;
             x = ox;
-            y += 6;
+            y += 6 * sh;     // tall text → taller line height
             continue;
         }
 
@@ -649,22 +687,24 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
                     case 'h': x = ox; y = 0; break;          // home
                     case 'i': x = (x / (char_w * 4) + 1) * (char_w * 4); break; // tab
                     case 'j': x = ox; y += 6; break;          // linefeed
-                    case 'k': bg_col = -1; break;              // decoration off
+                    case 'k': bg_col = -1; outline = -1; break; // decoration off
                     case 'l': x = ox; break;                   // start of line (same as CR)
                     case 'm': x = ox; break;                   // carriage return
-                    case 'o': break;                           // decoration on (uses current d)
-                    case '-': x += char_w; break;              // skip right
+                    case 'o': outline = (bg_col >= 0) ? bg_col : 0; break; // outline on
+                    case '-': x -= char_w * sw; break;         // move cursor left one (scaled) char
+                    case '|': y -= 6; break;                   // move cursor up one row
                     case '+': y += 6; break;                   // skip down
                     case '#': x += char_w * 2; break;          // skip right (wide)
+                    case 'w': sw = 2; break;                   // wide text on
+                    case 't': sh = 2; break;                   // tall text on
                     case 'x': if (*str) x = (unsigned char)*str++; break; // set X
                     case 'y': if (*str) y = (unsigned char)*str++; break; // set Y
                     case 'c': if (*str) str++; break;          // cursor char (consume)
                     case 'd': if (*str) { unsigned char dv = (unsigned char)*str++; bg_col = dv ? (dv & 0xF) : -1; } break;
                     case 's': if (*str) { p8_sfx_play((unsigned char)*str++, -1, 0, 32); } break;
-                    case 'w': if (*str) str++; break;          // delay (consume, no-op)
                     // Commands with param byte — consume to keep stream aligned
                     case 'g': case 'n': case 'p': case 'q':
-                    case 'r': case 't': case 'u': case 'v':
+                    case 'r': case 'u': case 'v':
                         if (*str) str++;
                         break;
                     default: break;
@@ -772,20 +812,9 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
         str++;
         // ASCII range
         if (ch < 32 || ch > 126) ch = '?';
-        if (bg_col >= 0) draw_char_bg(x, y, char_w, bg_col);
-        const uint8_t *glyph = font_4x6[ch - 32];
-        for (int row = 0; row < 6; row++) {
-            uint8_t bits = glyph[row];
-            for (int col_idx = 0; col_idx < 4; col_idx++) {
-                if (bits & (1 << col_idx)) {
-                    int px = x + col_idx;
-                    int py = y + row;
-                    if (in_bounds(px, py))
-                        pset_fast(px, py, col);
-                }
-            }
-        }
-        x += char_w;
+        if (bg_col >= 0) draw_char_bg(x, y, char_w * sw, bg_col);
+        draw_glyph4(x, y, font_4x6[ch - 32], col, sw, sh, outline);
+        x += char_w * sw;
     }
 }
 
@@ -795,6 +824,7 @@ void gfx_print(const char *str, int x, int y, int c) {
 
 int gfx_text_width(const char *str, int char_w) {
     int w = 0;
+    int sw = 1;     // P8SCII \^w wide-text scale
     while (*str) {
         unsigned char ch = (unsigned char)*str;
         if (ch >= 1 && ch <= 15 && ch != '\n') {
@@ -810,16 +840,18 @@ int gfx_text_width(const char *str, int char_w) {
                 unsigned char cmd = (unsigned char)*str;
                 str++;
                 switch (cmd) {
-                    case '-': w += char_w; break;
+                    case '-': w -= char_w; break;
                     case 'i': w = (w / (char_w * 4) + 1) * (char_w * 4); break;
-                    case '+': case 'k': case 'o': break;
+                    case '+': case '|': case 'k': case 'o': break;
                     case '#': w += char_w * 2; break;
+                    case 'w': sw = (sw == 1) ? 2 : 1; break;   // wide toggle
+                    case 't': break;                           // tall: no width effect
                     case 'h': case 'j': case 'l': case 'm': w = 0; break;
                     case 'x': if (*str) { w = (unsigned char)*str++; } break;
                     case 'y': if (*str) str++; break;
-                    case 'c': case 'd': case 's': case 'w':
+                    case 'c': case 'd': case 's':
                     case 'g': case 'n': case 'p': case 'q':
-                    case 'r': case 't': case 'u': case 'v':
+                    case 'r': case 'u': case 'v':
                         if (*str) str++;
                         break;
                     default: break;
@@ -828,19 +860,19 @@ int gfx_text_width(const char *str, int char_w) {
             continue;
         }
         // P8SCII special display chars (16-31)
-        if (ch >= 16 && ch <= 31) { str++; w += char_w; continue; }
+        if (ch >= 16 && ch <= 31) { str++; w += char_w * sw; continue; }
         if (ch >= 0xC0) {
             uint32_t cp = decode_utf8(&str);
             int p8 = (cp > 0) ? unicode_to_p8scii(cp) : -1;
             if (p8 >= 128)
                 w += char_w * 2;
             else
-                w += char_w;
+                w += char_w * sw;
             continue;
         }
         if (ch >= 128) { str++; w += char_w * 2; continue; }
         str++;
-        w += char_w;
+        w += char_w * sw;
     }
     return w;
 }
