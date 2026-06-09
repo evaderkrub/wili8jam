@@ -276,7 +276,7 @@ static int p8_pget(lua_State *L) {
     return 1;
 }
 
-static int p8_print(lua_State *L) {
+int p8_print(lua_State *L) {
 #ifdef WILI8C_PROFILE
     wp_inc_api(WP_API_PRINT);
 #endif

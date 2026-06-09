@@ -7,6 +7,7 @@
 
 #include "p8_console.h"
 #include "p8_console_scroll.h"
+#include "p8_api.h"
 #include "gfx.h"
 #include "lua.h"
 #include "lauxlib.h"
@@ -145,17 +146,14 @@ void p8_console_draw(void) {
 static int console_print(lua_State *L) {
     int nargs = lua_gettop(L);
 
-    // If 3+ args and args 2,3 are numbers → PICO-8 screen print
+    // If 3+ args and args 2,3 are numbers → PICO-8 screen print.
+    // Delegate to the one true screen-print so the draw palette, camera and
+    // cursor are applied identically. Carts that capture `print` as a value
+    // (e.g. multi_print = string_caller(print, split)) hold THIS function, so
+    // it must match p8_print exactly once given screen-draw arguments —
+    // otherwise pal()/camera() are silently ignored for indirect print calls.
     if (nargs >= 3 && lua_isnumber(L, 2) && lua_isnumber(L, 3)) {
-        // Delegate to PICO-8 screen print (gfx_print)
-        const char *str = luaL_tolstring(L, 1, NULL);
-        lua_pop(L, 1);
-        if (!str) str = "";
-        int x = (int)lua_tonumber(L, 2);
-        int y = (int)lua_tonumber(L, 3);
-        int c = nargs >= 4 ? (int)lua_tonumber(L, 4) : 6;
-        gfx_print(str, x, y, c & 0xF);
-        return 0;
+        return p8_print(L);
     }
 
     // Console mode: print all args separated by tabs (like standard Lua print)

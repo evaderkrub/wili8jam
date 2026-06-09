@@ -35,6 +35,13 @@ void p8_reset_draw_state(void);
 // Call before game loop to override console_print.
 void p8_register_print(lua_State *L);
 
+// PICO-8 screen-drawing print (applies draw palette, camera, cursor).
+// Exposed so console_print can delegate its (str,x,y[,c]) form to the one
+// true implementation — carts that capture `print` as a value (e.g. via a
+// higher-order helper) hold the console_print reference, so it must behave
+// identically to the screen print once given screen-draw arguments.
+int p8_print(lua_State *L);
+
 // Snapshot current _G keys as "built-in" globals.
 // Call once after all API registration is complete.
 void p8_snapshot_globals(lua_State *L);
