@@ -610,14 +610,18 @@ static inline int p8scii_color_digit(unsigned char c) {
 }
 
 /* Draw a 4x6 font glyph at (x,y), scaled by (sw,sh), in color `col`.
- * If `outline` >= 0, the glyph silhouette is first stamped offset in all 8
- * directions in the outline color, then the glyph drawn on top (P8SCII \^o). */
+ * If `outline` >= 0, the glyph silhouette is first stamped offset in the
+ * directions selected by `outline_mask` (P8SCII \^o), then the glyph drawn on
+ * top. The 8 mask bits map to the 3x3 neighbourhood in reading order (skipping
+ * the centre): bit0 TL, bit1 T, bit2 TR, bit3 L, bit4 R, bit5 BL, bit6 B,
+ * bit7 BR — so e.g. 0xff is a full halo and 0x50 (R|B) a down-right bevel. */
 static void draw_glyph4(int x, int y, const uint8_t *glyph, int col,
-                        int sw, int sh, int outline) {
+                        int sw, int sh, int outline, int outline_mask) {
     if (outline >= 0) {
         static const int dxs[8] = {-1, 0, 1, -1, 1, -1, 0, 1};
         static const int dys[8] = {-1, -1, -1, 0, 0, 1, 1, 1};
-        for (int d = 0; d < 8; d++)
+        for (int d = 0; d < 8; d++) {
+            if (!(outline_mask & (1 << d))) continue;
             for (int row = 0; row < 6; row++) {
                 uint8_t bits = glyph[row];
                 for (int ci = 0; ci < 4; ci++) {
@@ -630,6 +634,7 @@ static void draw_glyph4(int x, int y, const uint8_t *glyph, int col,
                         }
                 }
             }
+        }
     }
     for (int row = 0; row < 6; row++) {
         uint8_t bits = glyph[row];
@@ -650,6 +655,7 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
     int bg_col = -1; // -1 = no background, 0-15 = draw bg rect
     int sw = 1, sh = 1;     // P8SCII \^w (wide) / \^t (tall) scale
     int outline = -1;       // P8SCII \^o outline color (-1 = off)
+    int outline_mask = 0xFF; // P8SCII \^o direction mask (default full halo)
     int ox = x;
     while (*str) {
         unsigned char ch = (unsigned char)*str;
@@ -687,10 +693,17 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
                     case 'h': x = ox; y = 0; break;          // home
                     case 'i': x = (x / (char_w * 4) + 1) * (char_w * 4); break; // tab
                     case 'j': x = ox; y += 6; break;          // linefeed
-                    case 'k': bg_col = -1; outline = -1; break; // decoration off
+                    case 'k': bg_col = -1; outline = -1; outline_mask = 0xFF; break; // decoration off
                     case 'l': x = ox; break;                   // start of line (same as CR)
                     case 'm': x = ox; break;                   // carriage return
-                    case 'o': outline = (bg_col >= 0) ? bg_col : 0; break; // outline on
+                    case 'o': {                                // outline: <color hex><2-hex dir mask>
+                        if (*str) { outline = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
+                        int mhi = 0, mlo = 0;
+                        if (*str) { mhi = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
+                        if (*str) { mlo = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
+                        outline_mask = (mhi << 4) | mlo;
+                        break;
+                    }
                     case '-': x -= char_w * sw; break;         // move cursor left one (scaled) char
                     case '|': y -= 6; break;                   // move cursor up one row
                     case '+': y += 6; break;                   // skip down
@@ -813,7 +826,7 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
         // ASCII range
         if (ch < 32 || ch > 126) ch = '?';
         if (bg_col >= 0) draw_char_bg(x, y, char_w * sw, bg_col);
-        draw_glyph4(x, y, font_4x6[ch - 32], col, sw, sh, outline);
+        draw_glyph4(x, y, font_4x6[ch - 32], col, sw, sh, outline, outline_mask);
         x += char_w * sw;
     }
 }
