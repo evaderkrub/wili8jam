@@ -30,6 +30,9 @@ static const uint8_t *g_p8_mem = NULL;
 static inline int custom_font_on(void) {
     return g_p8_mem && (g_p8_mem[0x5f58] & 1);
 }
+// Implemented in p8_api.c: poke `len` bytes into PICO-8 memory at `addr` and re-sync
+// the cached draw-state registers. Used by the P8SCII `\^@` command below.
+void p8_print_poke(int addr, const unsigned char *data, int len);
 
 // Current default draw color
 static int draw_color = 7; // white
@@ -744,6 +747,15 @@ void gfx_print_w(const char *str, int x, int y, int c, int char_w) {
                     case 'k': bg_col = -1; outline = -1; outline_mask = 0xFF; break; // decoration off
                     case 'l': x = ox; break;                   // start of line (same as CR)
                     case 'm': x = ox; break;                   // carriage return
+                    case '@': {                                // poke: <4hex addr><4hex len><len raw bytes>
+                        int paddr = 0, plen = 0;
+                        for (int k = 0; k < 4 && *str; k++) { paddr = (paddr << 4) | (p8scii_color_digit((unsigned char)*str) & 0xF); str++; }
+                        for (int k = 0; k < 4 && *str; k++) { plen  = (plen  << 4) | (p8scii_color_digit((unsigned char)*str) & 0xF); str++; }
+                        int pgot = 0;
+                        while (pgot < plen && *str) { str++; pgot++; }  // span data (poke streams carry no 0x00)
+                        p8_print_poke(paddr, (const unsigned char *)(str - pgot), pgot);
+                        break;
+                    }
                     case 'o': {                                // outline: <color hex><2-hex dir mask>
                         if (*str) { outline = p8scii_color_digit((unsigned char)*str) & 0xF; str++; }
                         int mhi = 0, mlo = 0;
@@ -925,6 +937,13 @@ int gfx_text_width(const char *str, int char_w) {
                     case 'w': sw = (sw == 1) ? 2 : 1; break;   // wide toggle
                     case 't': break;                           // tall: no width effect
                     case 'h': case 'j': case 'l': case 'm': w = 0; break;
+                    case '@': {  // poke command: consume <4hex addr><4hex len><len bytes>, 0 width
+                        int plen = 0;
+                        for (int k = 0; k < 4 && *str; k++) str++;
+                        for (int k = 0; k < 4 && *str; k++) { plen = (plen << 4) | (p8scii_color_digit((unsigned char)*str) & 0xF); str++; }
+                        for (int k = 0; k < plen && *str; k++) str++;
+                        break;
+                    }
                     case 'x': if (*str) { w = (unsigned char)*str++; } break;
                     case 'y': if (*str) str++; break;
                     case 'c': case 'd': case 's':

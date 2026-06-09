@@ -182,6 +182,39 @@ static void p8_apply_draw_target(void) {
     gfx_set_fb(p8_mem + base);
 }
 
+/* P8SCII `\^@` command (gfx.c): poke `len` bytes into PICO-8 memory at `addr`, then
+ * re-sync the cached draw-state for any hardware register the write covered. wili8c
+ * keeps palette/clip/camera in C state (not p8_mem), and poke() only special-cases
+ * 0x5f55, so carts that set the whole draw state via \^@ (e.g. hotel_for_sale-4 pokes
+ * its title bitmap to 0x6000 and its palette to 0x5f10) need this sync. */
+void p8_print_poke(int addr, const unsigned char *data, int len) {
+    for (int i = 0; i < len; i++) {
+        int a = addr + i;
+        if (a >= 0 && a < P8_MEM_SIZE) p8_mem[a] = data[i];
+    }
+    int end = addr + len;
+    if (addr < 0x5f10 && end > 0x5f00)              /* draw palette 0x5f00-0x5f0f */
+        for (int a = 0x5f00; a <= 0x5f0f; a++)
+            if (a >= addr && a < end) p8_draw_pal[a - 0x5f00] = p8_mem[a] & 0xF;
+    if (addr < 0x5f20 && end > 0x5f10)              /* display palette (secret 128-143 -> 16-31) */
+        for (int a = 0x5f10; a <= 0x5f1f; a++)
+            if (a >= addr && a < end) {
+                int v = p8_mem[a];
+                p8_display_pal[a - 0x5f10] = (v >= 128 && v <= 143) ? (uint8_t)(v - 112) : (uint8_t)(v & 0xF);
+            }
+    if (addr <= 0x5f23 && end > 0x5f20) {           /* clip rect (x0,y0,x1,y1) */
+        int x0 = p8_mem[0x5f20], y0 = p8_mem[0x5f21], x1 = p8_mem[0x5f22], y1 = p8_mem[0x5f23];
+        p8_clip_x = x0; p8_clip_y = y0;
+        p8_clip_w = (x1 > x0) ? (x1 - x0) : 0;
+        p8_clip_h = (y1 > y0) ? (y1 - y0) : 0;
+    }
+    if (addr <= 0x5f2b && end > 0x5f28) {           /* camera (signed 16-bit x,y) */
+        p8_camera_x = (int16_t)(p8_mem[0x5f28] | (p8_mem[0x5f29] << 8));
+        p8_camera_y = (int16_t)(p8_mem[0x5f2a] | (p8_mem[0x5f2b] << 8));
+    }
+    if (0x5f55 >= addr && 0x5f55 < end) p8_apply_draw_target();
+}
+
 /* Byte-fill horizontal span helper.
  *   x0, x1: screen-space x range (caller has applied camera). Will be clipped.
  *   y:      screen-space row (caller has applied camera). Skipped if outside clip.
