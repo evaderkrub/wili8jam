@@ -126,15 +126,30 @@ static inline int p8_resolve_color(int c) {
     return c;
 }
 
-// Check if fill pattern makes pixel transparent at (x,y)
+// Fill-pattern bit for (x,y). PICO-8 reads the 16-bit pattern MSB-first,
+// left-to-right, top-to-bottom: bit 15 = (0,0), bit 0 = (3,3).
+static inline bool p8_fill_bit(int x, int y) {
+    int bit = 15 - ((y & 3) * 4 + (x & 3));
+    return (p8_fill_pattern >> bit) & 1;
+}
+
+// Check if fill pattern makes pixel transparent at (x,y) (transparent-fill mode).
 static inline bool p8_fill_check(int x, int y) {
     if (p8_fill_pattern == 0) return false;
-    int bit = (y & 3) * 4 + (x & 3);
-    bool pattern_set = (p8_fill_pattern >> bit) & 1;
-    // If pattern bit is set, the pixel uses the "alternate" behavior:
-    // With fill_transparent=true, it becomes transparent
-    // With fill_transparent=false, it uses draw color from secondary nibble (color 0)
-    return pattern_set && p8_fill_transparent;
+    return p8_fill_bit(x, y) && p8_fill_transparent;
+}
+
+// Resolve the fill color at (x,y) for a (possibly two-nibble) draw color c:
+// low nibble = primary (where the pattern bit is 0), high nibble = secondary
+// (where the pattern bit is 1). Returns the palette-resolved color, or -1 if
+// the pixel is transparent (pattern bit set with fillp transparency enabled).
+static inline int p8_fill_resolve(int x, int y, int c) {
+    if (p8_fill_pattern == 0) return p8_draw_pal[c & 0xF];
+    if (p8_fill_bit(x, y)) {
+        if (p8_fill_transparent) return -1;
+        return p8_draw_pal[(c >> 4) & 0xF];   // secondary color
+    }
+    return p8_draw_pal[c & 0xF];              // primary color
 }
 
 // Draw a single pixel with camera offset, clipping, palette, fill pattern
@@ -563,12 +578,13 @@ static int p8_rectfill(lua_State *L) {
 
     int col = p8_draw_pal[c & 0xF];
 
-    /* Fill-pattern fallback: per-pixel path so the pattern check still applies. */
+    /* Fill-pattern fallback: per-pixel path so two-color patterns render.
+     * c may carry a secondary color in its high nibble (e.g. rectfill(...,0x76)). */
     if (p8_fill_pattern != 0) {
         for (int y = y0; y <= y1; y++)
             for (int x = x0; x <= x1; x++) {
-                if (!p8_fill_check(x, y))
-                    gfx_pset(x, y, col);
+                int fc = p8_fill_resolve(x, y, c);
+                if (fc >= 0) gfx_pset(x, y, fc);
             }
         return 0;
     }
