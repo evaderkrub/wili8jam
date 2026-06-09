@@ -1992,19 +1992,27 @@ static int p8_pal(lua_State *L) {
         uint8_t *target = (p == 1) ? p8_display_pal : p8_draw_pal;
         for (int i = 0; i < 16; i++) {
             lua_rawgeti(L, 1, i);
-            if (!lua_isnil(L, -1))
-                target[i] = (uint8_t)((int)lua_tointeger(L, -1) & 0xF);
+            if (!lua_isnil(L, -1)) {
+                int v = (int)lua_tointeger(L, -1);
+                // Secret colors (128-143) are valid only for the DISPLAY palette
+                // (p==1); store them as 16-31. Draw palette stays 0-15.
+                target[i] = (p == 1 && v >= 128 && v <= 143)
+                              ? (uint8_t)(v - 112)
+                              : (uint8_t)(v & 0xF);
+            }
             lua_pop(L, 1);
         }
         return 0;
     }
     int c0 = (int)p8_num(L, 1) & 0xF;
-    int c1 = (int)luaL_optnumber(L, 2, 0) & 0xF;
+    int c1 = (int)luaL_optnumber(L, 2, 0);
     int p = (int)luaL_optnumber(L, 3, 0);
     if (p == 1)
-        p8_display_pal[c0] = c1;
+        p8_display_pal[c0] = (c1 >= 128 && c1 <= 143)
+                               ? (uint8_t)(c1 - 112)   // secret 128-143 -> 16-31
+                               : (uint8_t)(c1 & 0xF);
     else
-        p8_draw_pal[c0] = c1;
+        p8_draw_pal[c0] = (uint8_t)(c1 & 0xF);
     return 0;
 }
 

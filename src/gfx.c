@@ -30,7 +30,11 @@ static int draw_color = 7; // white
 // --- PICO-8 palette (RGB565, big-endian for DVI with BSWAP) ---
 // Standard RGB888 -> RGB565: R>>3 << 11 | G>>2 << 5 | B>>3
 
-static const uint16_t palette[16] = {
+// Entries 0-15 are the standard palette; 16-31 are the "secret" / extended
+// palette (PICO-8 colors 128-143), reachable only via the DISPLAY palette
+// (pal(...,1) maps 128-143 -> 16-31). The 4-bit framebuffer and draw palette
+// stay 0-15, so secret colors are display-time-only.
+static const uint16_t palette[32] = {
     0x0000, // 0: #000000 black
     0x194A, // 1: #1D2B53 dark blue
     0x792A, // 2: #7E2553 dark purple
@@ -47,6 +51,23 @@ static const uint16_t palette[16] = {
     0x83B3, // 13: #83769C indigo
     0xFBB5, // 14: #FF77A8 pink
     0xFE75, // 15: #FFCCAA peach
+    // secret palette (PICO-8 128-143)
+    0x28C2, // 16/128: #291814 darkest brown
+    0x10E6, // 17/129: #111D35 darkest blue
+    0x4106, // 18/130: #422136 darkest purple
+    0x128B, // 19/131: #125359 dark teal
+    0x7165, // 20/132: #742F29 dark brown
+    0x4987, // 21/133: #49333B darker grey
+    0xA44F, // 22/134: #A28879 light grey-brown
+    0xF76F, // 23/135: #F3EF7D light yellow
+    0xB88A, // 24/136: #BE1250 dark pink-red
+    0xFB64, // 25/137: #FF6C24 light orange
+    0xAF25, // 26/138: #A8E72E light green
+    0x05A8, // 27/139: #00B543 medium green
+    0x02D6, // 28/140: #065AB5 medium blue
+    0x722C, // 29/141: #754665 mauve
+    0xFB6B, // 30/142: #FF6E59 salmon
+    0xFCF0, // 31/143: #FF9D81 light peach
 };
 
 // --- 4x6 bitmap font (printable ASCII 32..126) ---
