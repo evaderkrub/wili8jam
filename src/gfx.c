@@ -963,6 +963,23 @@ int gfx_text_width(const char *str, int char_w) {
 }
 
 void gfx_flip(void) {
+    // PICO-8 screen mode (0x5f2c): mode 3 = 64x64 resolution — only the top-left
+    // 64x64 of the framebuffer is shown, zoomed 2x to fill the 128x128 display.
+    // Mode 0 (and flip/rotate modes) render 1:1 below, so other carts are unchanged.
+    int screen_mode = g_p8_mem ? g_p8_mem[0x5f2c] : 0;
+    if (screen_mode == 3) {
+        for (int dy = 0; dy < GFX_HEIGHT; dy++) {
+            int sy = dy >> 1;                       // source row 0..63
+            for (int dx = 0; dx < GFX_WIDTH; dx++) {
+                int sx = dx >> 1;                   // source col 0..63
+                uint8_t pair = fb4[(sy * GFX_WIDTH + sx) >> 1];
+                int idx = (sx & 1) ? ((pair >> 4) & 0xF) : (pair & 0xF);
+                if (gfx_disp_pal) idx = gfx_disp_pal[idx];
+                fb_dvi[dy * GFX_WIDTH + dx] = palette[idx];
+            }
+        }
+        return;
+    }
     // Convert 4-bit indexed framebuffer to RGB565 via palette LUT
     // PICO-8 nibble order: low nibble = left (even x), high nibble = right (odd x)
     // Apply display palette if set (screen-level color remapping for fade/flash effects)
