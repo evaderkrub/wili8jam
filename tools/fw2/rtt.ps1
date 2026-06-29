@@ -13,19 +13,28 @@ $PicoRoot   = "$env:USERPROFILE/.pico-sdk"
 $OpenOcd    = "$PicoRoot/openocd/0.12.0+dev/openocd.exe"
 $OcdScripts = "$PicoRoot/openocd/0.12.0+dev/scripts"
 
+# All multi-word commands go in a .tcl script (passed via -f) so we never have to
+# put space-containing args through Start-Process -ArgumentList (which splits them).
 # RP2350 SRAM: 0x20000000, 512 KB.
+$tcl = @"
+adapter speed $AdapterKHz
+init
+rtt setup 0x20000000 0x80000 "SEGGER RTT"
+rtt start
+rtt server start $Port 0
+"@
+$tclFile = "$env:TEMP\fw2_rtt.tcl"
+Set-Content -Path $tclFile -Value $tcl -Encoding ascii
+
 $ocdArgs = @(
     "-s", $OcdScripts,
     "-f", "interface/cmsis-dap.cfg",
-    "-c", "adapter speed $AdapterKHz",
     "-f", "target/rp2350.cfg",
-    "-c", "init",
-    "-c", "rtt setup 0x20000000 0x80000 `"SEGGER RTT`"",
-    "-c", "rtt start",
-    "-c", "rtt server start $Port 0"
+    "-f", $tclFile
 )
-$proc = Start-Process -FilePath $OpenOcd -ArgumentList $ocdArgs -PassThru -NoNewWindow -RedirectStandardError "$env:TEMP\fw2_ocd_err.txt"
-Start-Sleep -Milliseconds 1500
+$errLog = "$env:TEMP\fw2_ocd_err.txt"
+$proc = Start-Process -FilePath $OpenOcd -ArgumentList $ocdArgs -PassThru -NoNewWindow -RedirectStandardError $errLog
+Start-Sleep -Milliseconds 2000
 try {
     $client = New-Object System.Net.Sockets.TcpClient
     $client.Connect("127.0.0.1", $Port)
@@ -44,6 +53,10 @@ try {
     Write-Host $sb.ToString()
     Write-Host "========================="
     $client.Close()
+} catch {
+    Write-Host "RTT read failed: $_"
+    Write-Host "--- openocd stderr ---"
+    Get-Content $errLog -ErrorAction SilentlyContinue | Select-Object -Last 20
 } finally {
     if ($proc -and -not $proc.HasExited) { Stop-Process -Id $proc.Id -Force }
 }

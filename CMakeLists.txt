@@ -5,7 +5,20 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(PICO_PLATFORM rp2350)
-set(PICO_BOARD adafruit_fruit_jam CACHE STRING "Board type")
+
+# --- Target board selection ---------------------------------------------------
+# WILI8_TARGET picks which board backend builds. Must be resolved BEFORE the SDK
+# is initialized, because PICO_BOARD is baked in at pico_sdk_init() time.
+#   fruitjam  (default) -> existing Adafruit Fruit Jam firmware (target: wili8jam)
+#   freewili2           -> FreeWili 2 firmware (target: wili8jam_freewili2)
+set(WILI8_TARGET fruitjam CACHE STRING "Board target: fruitjam | freewili2")
+if(WILI8_TARGET STREQUAL "freewili2")
+    # Custom board header in src/boards/freewili2.h. Do NOT also pass -DPICO_BOARD.
+    set(PICO_BOARD freewili2 CACHE STRING "Board type")
+    list(APPEND PICO_BOARD_HEADER_DIRS "${CMAKE_CURRENT_LIST_DIR}/src/boards")
+else()
+    set(PICO_BOARD adafruit_fruit_jam CACHE STRING "Board type")
+endif()
 
 if(WIN32)
     set(USERHOME $ENV{USERPROFILE})
@@ -72,6 +85,8 @@ target_include_directories(fatfs PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}
 )
 
+if(WILI8_TARGET STREQUAL "fruitjam")
+# ============================ Fruit Jam target ================================
 # --- USB Host library (PIO-USB, HID, XInput, CDC, MSC) ---
 set(FWUSBHOST_TUSB_DEBUG_LEVEL 2)  # output goes to ring buffer, dumped via 'info'
 add_subdirectory(usb-host)
@@ -129,3 +144,49 @@ pico_enable_stdio_usb(wili8jam 1)
 pico_enable_stdio_uart(wili8jam 0)
 
 pico_add_extra_outputs(wili8jam)
+
+elseif(WILI8_TARGET STREQUAL "freewili2")
+# ============================ FreeWili 2 target ===============================
+# Skeleton (Phase 1): platform bring-up + RTT only. Engine/display/audio/USB
+# sources are added in later phases.
+add_executable(wili8jam_freewili2
+    src/main_freewili2.cpp
+    src/fw2/board.c
+    src/fw2/ioexp_pcal6524.c
+    third_party/segger_rtt/SEGGER_RTT.c
+    third_party/segger_rtt/SEGGER_RTT_printf.c
+)
+
+target_include_directories(wili8jam_freewili2 PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fw2
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/segger_rtt
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${LUA_SRC_DIR}
+)
+
+target_link_libraries(wili8jam_freewili2 PRIVATE
+    pico_stdlib
+    hardware_clocks
+    hardware_pll
+    hardware_gpio
+    hardware_resets
+    hardware_spi
+    hardware_dma
+    hardware_irq
+    hardware_pwm
+    hardware_i2c
+    hardware_pio
+)
+
+target_compile_definitions(wili8jam_freewili2 PRIVATE PICO_STACK_SIZE=0x1000)
+
+# USB is host-mode; no CDC/UART stdio. Diagnostics go over SEGGER RTT.
+pico_enable_stdio_usb(wili8jam_freewili2 0)
+pico_enable_stdio_uart(wili8jam_freewili2 0)
+
+# Run from RAM (flash XIP timing doesn't cap clk_sys; matches reference clocks).
+pico_set_binary_type(wili8jam_freewili2 copy_to_ram)
+
+pico_add_extra_outputs(wili8jam_freewili2)
+endif()
