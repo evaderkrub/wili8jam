@@ -99,7 +99,7 @@ void st7796_init(void) {
     cmd(0x29, NULL, 0); sleep_ms(200);                                  // DISPON (ref mySleepa(100) = 200 ms)
     cmd(0x2A, (const uint8_t[]){0x00, 0x00, 0x01, 0xDF}, 4);            // CASET 0..479
     cmd(0x2B, (const uint8_t[]){0x00, 0x00, 0x01, 0x3F}, 4);            // RASET 0..319
-    cmd(0x36, (const uint8_t[]){0x2C}, 1);                              // MADCTL
+    cmd(0x36, (const uint8_t[]){0xEC}, 1);                              // MADCTL: 0x2C|MX|MY -> 180deg (final orientation TBD w/ user)
 }
 
 void st7796_set_window(uint16_t x0, uint16_t y0, uint16_t x1, uint16_t y1) {

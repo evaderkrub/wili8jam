@@ -156,6 +156,8 @@ add_executable(wili8jam_freewili2
     src/fw2/st7796.c
     src/fw2/font5x7.c
     src/fw2/display_fw2.c
+    src/fw2/engine_stubs.c
+    src/gfx.c
     third_party/segger_rtt/SEGGER_RTT.c
     third_party/segger_rtt/SEGGER_RTT_printf.c
 )
@@ -169,6 +171,7 @@ target_include_directories(wili8jam_freewili2 PRIVATE
 )
 
 target_link_libraries(wili8jam_freewili2 PRIVATE
+    lua54
     pico_stdlib
     hardware_clocks
     hardware_pll
