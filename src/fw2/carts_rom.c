@@ -24,7 +24,42 @@ static const char cart_demo[] =
     " print(\"frame \"..t,2,120,6)\n"
     "end\n";
 
+static const char cart_bounce[] =
+    "pico-8 cartridge // http://www.pico-8.com\n"
+    "version 42\n"
+    "__lua__\n"
+    "x=64 y=64 dx=2.3 dy=1.7 c=8\n"
+    "function _update()\n"
+    " x+=dx y+=dy\n"
+    " if x<4 or x>123 then dx=-dx c=1+(c)%15 end\n"
+    " if y<4 or y>123 then dy=-dy c=1+(c)%15 end\n"
+    "end\n"
+    "function _draw()\n"
+    " cls(0)\n"
+    " circfill(x,y,4,c)\n"
+    " rect(0,0,127,127,5)\n"
+    " print(\"bounce\",2,2,7)\n"
+    "end\n";
+
+static const char cart_plasma[] =
+    "pico-8 cartridge // http://www.pico-8.com\n"
+    "version 42\n"
+    "__lua__\n"
+    "t=0\n"
+    "function _update() t+=0.02 end\n"
+    "function _draw()\n"
+    " for y=0,127,3 do\n"
+    "  for x=0,127,3 do\n"
+    "   local v=sin(x/64+t)+sin(y/48-t)+sin((x+y)/64+t)\n"
+    "   rectfill(x,y,x+2,y+2,1+flr((v+3)/6*15))\n"
+    "  end\n"
+    " end\n"
+    " print(\"plasma\",2,2,7)\n"
+    "end\n";
+
 const fw2_cart_t fw2_carts[] = {
-    { "demo.p8", cart_demo, sizeof(cart_demo) - 1 },
+    { "demo.p8",   cart_demo,   sizeof(cart_demo)   - 1 },
+    { "bounce.p8", cart_bounce, sizeof(cart_bounce) - 1 },
+    { "plasma.p8", cart_plasma, sizeof(cart_plasma) - 1 },
 };
 const int fw2_cart_count = (int)(sizeof(fw2_carts) / sizeof(fw2_carts[0]));

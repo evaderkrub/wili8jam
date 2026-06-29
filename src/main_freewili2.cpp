@@ -50,6 +50,12 @@ static void present_frame(void) {
     fw2_display_present(gfx_get_dvi_buffer());
 }
 
+// ---- Auto-cycle: time-box each cart (until touch-driven picker in Phase 5) -----
+static absolute_time_t s_cart_deadline;
+static int cart_timebox_break(void) {
+    return absolute_time_diff_us(get_absolute_time(), s_cart_deadline) <= 0;
+}
+
 // ---- FatFS ramdisk: format + populate with the baked-in ROM carts ------------
 static FATFS s_fatfs;
 static bool mount_rom_volume(void) {
@@ -119,13 +125,18 @@ int main(void) {
     luaL_requiref(L, "audio", luaopen_audio, 1); lua_pop(L, 1);
 
     p8_set_present_cb(present_frame);
+    p8_set_loop_break_cb(cart_timebox_break);   // time-box each cart (no input yet)
 
-    DIAG("running cart 0:/%s\n", fw2_carts[0].name);
+    // Auto-cycle the baked-in ROM carts, ~10 s each, until the touch-driven
+    // picker arrives in Phase 5.
+    int idx = 0;
     while (true) {
         char path[64];
-        snprintf(path, sizeof path, "0:/%s", fw2_carts[0].name);
+        snprintf(path, sizeof path, "0:/%s", fw2_carts[idx].name);
+        DIAG("running cart %s\n", path);
+        s_cart_deadline = make_timeout_time_ms(10000);
         int rc = p8_cart_run(L, path);
-        DIAG("cart returned %d; restarting in 1s\n", rc);
-        sleep_ms(1000);
+        DIAG("cart %s exited (%d)\n", path, rc);
+        idx = (idx + 1) % fw2_cart_count;
     }
 }
