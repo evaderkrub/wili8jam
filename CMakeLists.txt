@@ -151,20 +151,50 @@ elseif(WILI8_TARGET STREQUAL "freewili2")
 # sources are added in later phases.
 add_executable(wili8jam_freewili2
     src/main_freewili2.cpp
+    # --- FreeWili 2 board backend ---
     src/fw2/board.c
     src/fw2/ioexp_pcal6524.c
     src/fw2/st7796.c
     src/fw2/font5x7.c
     src/fw2/display_fw2.c
-    src/fw2/engine_stubs.c
+    src/fw2/psram_fw2.c
+    src/fw2/audio_fw2.c
+    src/fw2/diskio_fw2.c
+    src/fw2/host_stubs.c
+    src/fw2/carts_rom.c
+    # --- Portable PICO-8 engine (shared with the Fruit Jam target) ---
     src/gfx.c
+    src/input.c
+    src/p8_api.c
+    src/p8_cart.c
+    src/p8_console.c
+    src/p8_console_scroll.c
+    src/p8_editor.c
+    src/p8_editor_shell.c
+    src/p8_editor_gfx.c
+    src/p8_editor_sfx.c
+    src/p8_editor_music.c
+    src/p8_editor_map.c
+    src/p8_png.c
+    src/p8_preprocess.c
+    src/p8_rom.c
+    src/p8_sheet_ops.c
+    src/p8_sfx.c
+    src/p8_sfx_ops.c
+    src/p8_map_ops.c
+    # --- FatFS (ff.c + our ramdisk/USB diskio, NOT the SD diskio) ---
+    fatfs/ff.c
+    fatfs/ffunicode.c
+    fatfs/ffsystem.c
+    # --- Diagnostics ---
     third_party/segger_rtt/SEGGER_RTT.c
     third_party/segger_rtt/SEGGER_RTT_printf.c
 )
 
 target_include_directories(wili8jam_freewili2 PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/src/fw2
+    ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/fatfs
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/segger_rtt
     ${CMAKE_CURRENT_SOURCE_DIR}
     ${LUA_SRC_DIR}
@@ -172,6 +202,7 @@ target_include_directories(wili8jam_freewili2 PRIVATE
 
 target_link_libraries(wili8jam_freewili2 PRIVATE
     lua54
+    tlsf
     pico_stdlib
     hardware_clocks
     hardware_pll

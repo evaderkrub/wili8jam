@@ -54,6 +54,11 @@ void p8_set_loop_break_cb(int (*cb)(void));
 // Register cart-related Lua globals (load, reset, run).
 void p8_cart_register(lua_State *L);
 
+// Optional per-frame present hook. When set, the callback runs once per frame
+// right after gfx_flip() in the game loop, so a board with a push-based display
+// (e.g. FreeWili 2's ST7796) can blit the frame. Pass NULL to clear.
+void p8_set_present_cb(void (*cb)(void));
+
 // Get the path of the currently loaded cartridge (empty string if none).
 const char *p8_cart_get_path(void);
 

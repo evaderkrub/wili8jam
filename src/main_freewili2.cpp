@@ -1,52 +1,131 @@
 // src/main_freewili2.cpp — FreeWili 2 wili8 firmware entry point.
 //
-// Phase 2.2 (engine renderer): bring up board + ST7796, then draw a scene with the
-// REAL engine renderer (gfx.c) and present gfx_get_dvi_buffer() at 2x centered.
-// Proves the actual PICO-8 render path, not a hand-built buffer.
+// Phase 3: bring up board + display + PSRAM, init the full PICO-8 engine with a
+// PSRAM Lua heap, mount a FatFS ramdisk (volume 0:) populated from the baked-in
+// ROM carts, then run a cart's _update/_draw game loop, presenting each frame to
+// the ST7796 via the engine's per-frame present hook.
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
+
 extern "C" {
 #include "board.h"
 #include "ioexp_pcal6524.h"
 #include "display_fw2.h"
 #include "diag.h"
+#include "psram_fw2.h"
+#include "ramdisk.h"
+#include "carts_rom.h"
+
+#include "ff.h"
+#include "tlsf/tlsf.h"
+#include "lua.h"
+#include "lualib.h"
+#include "lauxlib.h"
+
 #include "gfx.h"
+#include "input.h"
+#include "audio.h"
+#include "p8_api.h"
+#include "p8_cart.h"
+#include "p8_editor.h"
+#include "p8_console.h"
+#include "p8_sfx.h"
+#include "p8_preprocess.h"
 }
 
-static void draw_scene(void) {
-    gfx_cls(1);                                  // dark-blue background
-    gfx_rectfill(0, 0, 127, 10, 12);             // blue title bar
-    gfx_print("WILI8 ON FREEWILI2", 6, 3, 7);    // white text
-    gfx_rect(8, 20, 119, 60, 10);                // yellow box
-    gfx_print("ST7796 + GFX OK", 14, 30, 11);    // green text
-    gfx_circfill(64, 90, 18, 8);                 // red ball
-    gfx_circ(64, 90, 18, 14);                    // pink outline
-    for (int i = 0; i < 16; i++)                 // palette swatches
-        gfx_rectfill(i * 8, 118, i * 8 + 7, 127, i);
-    gfx_flip();
+// ---- PSRAM Lua heap (TLSF) ----------------------------------------------------
+#define RAMDISK_BYTES (4u * 1024 * 1024)   // first 4 MB of PSRAM = FatFS ramdisk
+
+static tlsf_t  psram_tlsf;
+
+static void *lua_psram_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
+    (void)ud; (void)osize;
+    if (nsize == 0) { if (ptr) tlsf_free(psram_tlsf, ptr); return NULL; }
+    if (ptr == NULL) return tlsf_malloc(psram_tlsf, nsize);
+    return tlsf_realloc(psram_tlsf, ptr, nsize);
+}
+
+// ---- Per-frame display present hook -------------------------------------------
+static void present_frame(void) {
+    fw2_display_present(gfx_get_dvi_buffer());
+}
+
+// ---- FatFS ramdisk: format + populate with the baked-in ROM carts ------------
+static FATFS s_fatfs;
+static bool mount_rom_volume(void) {
+    static BYTE work[FF_MAX_SS];
+    FRESULT fr = f_mkfs("0:", NULL, work, sizeof work);
+    if (fr != FR_OK) { DIAG("f_mkfs: %d\n", fr); return false; }
+    fr = f_mount(&s_fatfs, "0:", 1);
+    if (fr != FR_OK) { DIAG("f_mount: %d\n", fr); return false; }
+
+    for (int i = 0; i < fw2_cart_count; i++) {
+        char path[64];
+        snprintf(path, sizeof path, "0:/%s", fw2_carts[i].name);
+        FIL f;
+        if (f_open(&f, path, FA_WRITE | FA_CREATE_ALWAYS) != FR_OK) {
+            DIAG("write %s: open failed\n", path); continue;
+        }
+        UINT bw = 0;
+        f_write(&f, fw2_carts[i].data, (UINT)fw2_carts[i].len, &bw);
+        f_close(&f);
+        DIAG("rom cart -> %s (%u bytes)\n", path, (unsigned)bw);
+    }
+    return true;
 }
 
 int main(void) {
     SEGGER_RTT_Init();
-    DIAG("\n=== wili8 / freewili2 (phase2.2 engine gfx) ===\n");
+    DIAG("\n=== wili8 / freewili2 (phase3 engine + ROM carts) ===\n");
 
     board_init();
-    DIAG("board_init: clk_sys=%u Hz\n", (unsigned)clock_get_hz(clk_sys));
-    bool ok = ioexp_init();
-    DIAG("ioexp_init: %s\n", ok ? "ok" : "FAILED");
+    ioexp_init();
+    DIAG("clk_sys=%u Hz\n", (unsigned)clock_get_hz(clk_sys));
 
-    gfx_init();
     fw2_display_init();
-    DIAG("gfx + display init done\n");
+    board_backlight_set(40);   // dim so the verification camera doesn't clip
 
-    draw_scene();
-    board_backlight_set(40);  // dim (~16%) so the verification camera doesn't clip
-    DIAG("backlight on; presenting engine scene\n");
+    // PSRAM: first RAMDISK_BYTES = FatFS ramdisk, remainder = Lua TLSF heap.
+    size_t psz = psram_init();
+    DIAG("psram: %u KB\n", (unsigned)(psz / 1024));
+    if (psz <= RAMDISK_BYTES) { DIAG("PSRAM too small / absent\n"); while (1) tight_loop_contents(); }
+    fw2_ramdisk_init((void *)(uintptr_t)PSRAM_BASE, RAMDISK_BYTES / 512);
+    psram_tlsf = tlsf_create_with_pool((void *)(uintptr_t)(PSRAM_BASE + RAMDISK_BYTES),
+                                       psz - RAMDISK_BYTES);
+    if (!psram_tlsf) { DIAG("tlsf_create failed\n"); while (1) tight_loop_contents(); }
 
-    unsigned f = 0;
+    // Engine init (all allocate from the PSRAM TLSF pool).
+    p8_preprocess_init(psram_tlsf);
+    p8_init(psram_tlsf);
+    p8_cart_init(psram_tlsf);
+    p8_editor_init(psram_tlsf);
+    p8_sfx_init();
+    gfx_init();
+    gfx_set_p8_mem(p8_get_memory());
+    audio_init();
+
+    if (!mount_rom_volume()) { DIAG("ROM volume mount failed\n"); }
+
+    // Lua state on the PSRAM heap + PICO-8 API.
+    lua_State *L = lua_newstate(lua_psram_alloc, NULL);
+    if (!L) { DIAG("lua_newstate failed\n"); while (1) tight_loop_contents(); }
+    luaL_openlibs(L);
+    p8_register_api(L);
+    p8_cart_register(L);
+    p8_editor_register(L);
+    p8_console_register(L);
+    luaL_requiref(L, "gfx",   luaopen_gfx,   1); lua_pop(L, 1);
+    luaL_requiref(L, "input", luaopen_input, 1); lua_pop(L, 1);
+    luaL_requiref(L, "audio", luaopen_audio, 1); lua_pop(L, 1);
+
+    p8_set_present_cb(present_frame);
+
+    DIAG("running cart 0:/%s\n", fw2_carts[0].name);
     while (true) {
-        fw2_display_present(gfx_get_dvi_buffer());
-        if ((f++ & 63) == 0) DIAG("presented frame %u\n", f);
-        sleep_ms(16);
+        char path[64];
+        snprintf(path, sizeof path, "0:/%s", fw2_carts[0].name);
+        int rc = p8_cart_run(L, path);
+        DIAG("cart returned %d; restarting in 1s\n", rc);
+        sleep_ms(1000);
     }
 }

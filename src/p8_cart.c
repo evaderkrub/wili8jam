@@ -415,6 +415,12 @@ static bool call_global(lua_State *L, const char *name) {
 static int (*s_loop_break_cb)(void) = NULL;
 void p8_set_loop_break_cb(int (*cb)(void)) { s_loop_break_cb = cb; }
 
+// Optional per-frame present hook: called once per frame after gfx_flip() so a
+// board whose display is push-based (e.g. FreeWili 2's ST7796) can blit the
+// frame. NULL = no hook (e.g. Fruit Jam scans the DVI buffer out continuously).
+static void (*s_present_cb)(void) = NULL;
+void p8_set_present_cb(void (*cb)(void)) { s_present_cb = cb; }
+
 // Internal game loop — shared by gameloop (with _init) and resume (without _init)
 static void cart_gameloop_inner(lua_State *L) {
     // Determine frame rate: 60fps if _update60 exists, else 30fps
@@ -475,6 +481,9 @@ static void cart_gameloop_inner(lua_State *L) {
             wp_add_game_us((uint64_t)game_elapsed);
 #endif
         }
+
+        // Push the freshly flipped frame to a board-supplied display (FreeWili 2).
+        if (s_present_cb) s_present_cb();
 
         // Frame timing — sleep for remaining time (includes flip cost)
         int64_t total_elapsed = absolute_time_diff_us(frame_start, get_absolute_time());
