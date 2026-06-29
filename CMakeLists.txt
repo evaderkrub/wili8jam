@@ -162,6 +162,12 @@ add_executable(wili8jam_freewili2
     src/fw2/diskio_fw2.c
     src/fw2/host_stubs.c
     src/fw2/carts_rom.c
+    # --- Native USB-MSC host stack (no TinyUSB) ---
+    src/fw2/usb/usb_core.c
+    src/fw2/usb/usb_hcd.c
+    src/fw2/usb/usb_hub.c
+    src/fw2/usb/usb_msc.c
+    src/fw2/usb/usb_parse.c
     # --- Portable PICO-8 engine (shared with the Fruit Jam target) ---
     src/gfx.c
     src/input.c
@@ -193,6 +199,7 @@ add_executable(wili8jam_freewili2
 
 target_include_directories(wili8jam_freewili2 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/fw2
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/fw2/usb
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_CURRENT_SOURCE_DIR}/fatfs
     ${CMAKE_CURRENT_SOURCE_DIR}/third_party/segger_rtt
@@ -217,6 +224,11 @@ target_link_libraries(wili8jam_freewili2 PRIVATE
 )
 
 target_compile_definitions(wili8jam_freewili2 PRIVATE PICO_STACK_SIZE=0x1000)
+
+# copy_to_ram keeps the whole image in the 520 KB SRAM, so optimize the FreeWili 2
+# target for SIZE (-Os) rather than speed — frees RAM headroom for the engine +
+# Lua + FatFS + USB stack. Overrides the Release -O3 (last -O flag wins).
+target_compile_options(wili8jam_freewili2 PRIVATE -Os)
 
 # USB is host-mode; no CDC/UART stdio. Diagnostics go over SEGGER RTT.
 pico_enable_stdio_usb(wili8jam_freewili2 0)

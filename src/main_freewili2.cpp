@@ -6,6 +6,8 @@
 // the ST7796 via the engine's per-frame present hook.
 #include "pico/stdlib.h"
 #include "hardware/clocks.h"
+#include <string.h>
+#include <strings.h>
 
 extern "C" {
 #include "board.h"
@@ -31,6 +33,7 @@ extern "C" {
 #include "p8_console.h"
 #include "p8_sfx.h"
 #include "p8_preprocess.h"
+#include "usb/usb_msc.h"
 }
 
 // ---- PSRAM Lua heap (TLSF) ----------------------------------------------------
@@ -53,7 +56,52 @@ static void present_frame(void) {
 // ---- Auto-cycle: time-box each cart (until touch-driven picker in Phase 5) -----
 static absolute_time_t s_cart_deadline;
 static int cart_timebox_break(void) {
+    usb_msc_task();   // keep the USB host alive across frames (hotplug-safe)
     return absolute_time_diff_us(get_absolute_time(), s_cart_deadline) <= 0;
+}
+
+// ---- Cart list (ROM volume 0: + USB volume 1:) --------------------------------
+#define MAX_CARTS 48
+static char s_cart_paths[MAX_CARTS][80];
+static int  s_ncarts = 0;
+
+static bool has_cart_ext(const char *n) {
+    size_t l = strlen(n);
+    return (l >= 3 && strcasecmp(n + l - 3, ".p8") == 0) ||
+           (l >= 7 && strcasecmp(n + l - 7, ".p8.png") == 0);
+}
+
+static void scan_dir(const char *dir) {
+    DIR d;
+    if (f_opendir(&d, dir) != FR_OK) return;
+    FILINFO fno;
+    while (s_ncarts < MAX_CARTS && f_readdir(&d, &fno) == FR_OK && fno.fname[0]) {
+        if (fno.fattrib & AM_DIR) continue;
+        if (!has_cart_ext(fno.fname)) continue;
+        const char *sep = (dir[strlen(dir) - 1] == '/') ? "" : "/";
+        snprintf(s_cart_paths[s_ncarts], sizeof s_cart_paths[0], "%s%s%s", dir, sep, fno.fname);
+        s_ncarts++;
+    }
+    f_closedir(&d);
+}
+
+// Bring up the USB host (hub power + native MSC), wait briefly for a drive, mount
+// it as volume 1:. Returns true if a USB filesystem mounted.
+static FATFS s_usbfs;
+static bool mount_usb_volume(void) {
+    ioexp_hub_power(true);        // power the CH334F hub ports (HP1/HP2)
+    usb_msc_init();
+    absolute_time_t deadline = make_timeout_time_ms(6000);
+    while (!usb_msc_ready() && absolute_time_diff_us(get_absolute_time(), deadline) > 0) {
+        usb_msc_task();
+        sleep_ms(5);
+    }
+    if (!usb_msc_ready()) { DIAG("usb: no drive within timeout\n"); return false; }
+    DIAG("usb drive: [%s] %u blocks x %u\n", usb_msc_drive_name(),
+         (unsigned)usb_msc_block_count(), (unsigned)usb_msc_block_size());
+    FRESULT fr = f_mount(&s_usbfs, "1:", 1);
+    if (fr != FR_OK) { DIAG("usb f_mount: %d\n", fr); return false; }
+    return true;
 }
 
 // ---- FatFS ramdisk: format + populate with the baked-in ROM carts ------------
@@ -127,16 +175,27 @@ int main(void) {
     p8_set_present_cb(present_frame);
     p8_set_loop_break_cb(cart_timebox_break);   // time-box each cart (no input yet)
 
-    // Auto-cycle the baked-in ROM carts, ~10 s each, until the touch-driven
-    // picker arrives in Phase 5.
+    // Build the cart list: USB thumb drive (if present) first, then ROM carts.
+    if (mount_usb_volume()) {
+        scan_dir("1:/carts");
+        scan_dir("1:/");
+        DIAG("usb carts found: %d\n", s_ncarts);
+    }
+    int usb_carts = s_ncarts;
+    for (int i = 0; i < fw2_cart_count && s_ncarts < MAX_CARTS; i++) {
+        snprintf(s_cart_paths[s_ncarts], sizeof s_cart_paths[0], "0:/%s", fw2_carts[i].name);
+        s_ncarts++;
+    }
+    DIAG("total carts: %d (%d usb + %d rom)\n", s_ncarts, usb_carts, s_ncarts - usb_carts);
+
+    // Auto-cycle all carts, ~10 s each, until the touch-driven picker (Phase 5).
     int idx = 0;
     while (true) {
-        char path[64];
-        snprintf(path, sizeof path, "0:/%s", fw2_carts[idx].name);
+        const char *path = s_cart_paths[idx];
         DIAG("running cart %s\n", path);
         s_cart_deadline = make_timeout_time_ms(10000);
         int rc = p8_cart_run(L, path);
         DIAG("cart %s exited (%d)\n", path, rc);
-        idx = (idx + 1) % fw2_cart_count;
+        idx = (idx + 1) % s_ncarts;
     }
 }
