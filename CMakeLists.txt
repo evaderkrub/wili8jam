@@ -153,6 +153,9 @@ add_executable(wili8jam_freewili2
     src/main_freewili2.cpp
     src/fw2/board.c
     src/fw2/ioexp_pcal6524.c
+    src/fw2/st7796.c
+    src/fw2/font5x7.c
+    src/fw2/display_fw2.c
     third_party/segger_rtt/SEGGER_RTT.c
     third_party/segger_rtt/SEGGER_RTT_printf.c
 )

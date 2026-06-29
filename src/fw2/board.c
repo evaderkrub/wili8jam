@@ -4,6 +4,7 @@
 #include "hardware/clocks.h"
 #include "hardware/gpio.h"
 #include "hardware/vreg.h"
+#include "hardware/pwm.h"
 
 void board_init(void) {
     // Raise core voltage before overclocking; firmware runs from RAM so flash XIP
@@ -22,13 +23,18 @@ void board_init(void) {
     gpio_set_dir(PIN_LORA_CS, GPIO_OUT);
     gpio_put(PIN_LORA_CS, 1);
 
-    // Backlight as a plain GPIO. Note: GPIO25 only reaches the panel once the IO
-    // expander routes GPIO25_RP_DIR to the RP2350 (ioexp_init), so call that next.
-    gpio_init(PIN_LCD_BL);
-    gpio_set_dir(PIN_LCD_BL, GPIO_OUT);
-    board_backlight_set(0);   // start dark; on after display init pushes a frame
+    // Backlight via PWM on GPIO25 (8-bit, ~19 kHz). GPIO25 only reaches the panel
+    // once the IO expander routes GPIO25_RP_DIR to the RP2350 (ioexp_init), so call
+    // that next. PWM lets us dim — full brightness clips a camera; games can dim too.
+    gpio_set_function(PIN_LCD_BL, GPIO_FUNC_PWM);
+    uint slice = pwm_gpio_to_slice_num(PIN_LCD_BL);
+    pwm_set_wrap(slice, 255);
+    pwm_set_clkdiv(slice, 50.0f);   // 250MHz/50/256 ~= 19.5 kHz
+    pwm_set_enabled(slice, true);
+    board_backlight_set(0);   // start dark; brightness set after display init
 }
 
+// level: 0 = off, 255 = full brightness (8-bit PWM duty).
 void board_backlight_set(uint8_t level) {
-    gpio_put(PIN_LCD_BL, level != 0);
+    pwm_set_gpio_level(PIN_LCD_BL, (uint16_t)level);
 }
