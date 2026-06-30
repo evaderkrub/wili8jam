@@ -91,12 +91,10 @@ static void draw_page(const char (*paths)[80], int n, int page) {
     st7796_draw_text(210, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, C_BLACK, pg);
 }
 
-int picker_run(const char (*paths)[80], int n, void (*usb_poll)(void)) {
-    if (n <= 0) { DIAG("picker: no carts!\n"); while (1) tight_loop_contents(); }
+int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void)) {
     int page = 0;
-    int npages = npages_of(n);
-    draw_page(paths, n, page);
-    DIAG("picker: %d carts, %d page(s)\n", n, npages);
+    draw_page(paths, *pn, page);
+    DIAG("picker: %d carts, %d page(s)\n", *pn, npages_of(*pn));
 
     // Treat a finger already down on entry (e.g. the MENU-exit tap) as the prior
     // state so only a fresh press registers.
@@ -104,7 +102,12 @@ int picker_run(const char (*paths)[80], int n, void (*usb_poll)(void)) {
     bool prev_down = ft6336_poll(&tx, &ty);
 
     while (true) {
-        if (usb_poll) usb_poll();
+        if (poll && poll()) {                      // USB hotplug -> list changed
+            int np = npages_of(*pn);
+            if (page >= np) page = np ? np - 1 : 0; // clamp if the list shrank
+            draw_page(paths, *pn, page);
+        }
+        int n = *pn;                               // current count (may change between passes)
         bool down = ft6336_poll(&tx, &ty);
         bool fresh = down && !prev_down;
         prev_down = down;
@@ -115,7 +118,7 @@ int picker_run(const char (*paths)[80], int n, void (*usb_poll)(void)) {
             if (x < FOOT_BTN_W) {
                 if (page > 0) { page--; draw_page(paths, n, page); }
             } else if (x >= 480 - FOOT_BTN_W) {
-                if (page < npages - 1) { page++; draw_page(paths, n, page); }
+                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page); }
             }
             continue;
         }

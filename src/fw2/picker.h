@@ -5,15 +5,18 @@
 // auto-cycle in main_freewili2.cpp.
 #ifndef FW2_PICKER_H
 #define FW2_PICKER_H
+#include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Show the cart menu for `n` carts (paths is the s_cart_paths[][80] array) and
-// block, polling FT6336U touch, until the user taps a cart row. Returns the
-// selected index in [0, n). `usb_poll` (may be NULL) is called every loop pass
-// to keep the USB host serviced while the menu is up. Repaints the whole panel.
-int picker_run(const char (*paths)[80], int n, void (*usb_poll)(void));
+// Show the cart menu (paths is the s_cart_paths[][80] array; *pn is the live cart
+// count) and block, polling FT6336U touch, until the user taps a cart row. Returns
+// the selected index in [0, *pn). `poll` (may be NULL) is called every loop pass to
+// service the USB host and detect hotplug; when it returns true the cart list
+// changed (*pn / paths updated) and the picker re-clamps the page and redraws.
+// Repaints the whole panel.
+int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void));
 
 #ifdef __cplusplus
 }

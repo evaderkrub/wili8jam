@@ -124,10 +124,52 @@ static void scan_dir(const char *dir) {
     f_closedir(&d);
 }
 
-// Bring up the USB host (hub power + native MSC), wait briefly for a drive, mount
-// it as volume 1:. Returns true if a USB filesystem mounted.
 static FATFS s_usbfs;
-static bool mount_usb_volume(void) {
+static bool  s_usb_mounted = false;   // is volume 1: currently mounted?
+
+// Rebuild s_cart_paths from scratch: baked-in ROM carts (0:) first — always present
+// so the picker is never empty — then any carts on the USB drive (1:) if mounted.
+static void rebuild_cart_list(void) {
+    s_ncarts = 0;
+    for (int i = 0; i < fw2_cart_count && s_ncarts < MAX_CARTS; i++) {
+        snprintf(s_cart_paths[s_ncarts], sizeof s_cart_paths[0], "0:/%s", fw2_carts[i].name);
+        s_ncarts++;
+    }
+    int rom = s_ncarts;
+    if (s_usb_mounted) { scan_dir("1:/carts"); scan_dir("1:/"); }
+    DIAG("carts: %d (%d rom + %d usb)\n", s_ncarts, rom, s_ncarts - rom);
+}
+
+// Service the USB host and react to hotplug: on insert, mount volume 1: and rebuild
+// the cart list; on removal, unmount and rebuild (ROM-only). Returns true if the
+// cart list changed (so the picker knows to redraw). Call every picker loop.
+static bool cart_list_poll(void) {
+    usb_msc_task();
+    bool ready = usb_msc_ready();
+    if (ready && !s_usb_mounted) {                 // drive inserted
+        if (f_mount(&s_usbfs, "1:", 1) != FR_OK) {
+            DIAG("usb: mount failed, will retry\n");
+            return false;                          // retry on a later poll
+        }
+        s_usb_mounted = true;
+        DIAG("usb: drive inserted [%s] %u blocks\n",
+             usb_msc_drive_name(), (unsigned)usb_msc_block_count());
+        rebuild_cart_list();
+        return true;
+    }
+    if (!ready && s_usb_mounted) {                 // drive removed
+        f_unmount("1:");
+        s_usb_mounted = false;
+        DIAG("usb: drive removed\n");
+        rebuild_cart_list();
+        return true;
+    }
+    return false;
+}
+
+// Bring up the USB host and give a drive a brief window to enumerate at boot, so the
+// first picker already includes USB carts. Hotplug after this is handled by cart_list_poll.
+static void usb_host_boot(void) {
     ioexp_hub_power(true);        // power the CH334F hub ports (HP1/HP2)
     usb_msc_init();
     absolute_time_t deadline = make_timeout_time_ms(6000);
@@ -135,12 +177,13 @@ static bool mount_usb_volume(void) {
         usb_msc_task();
         sleep_ms(5);
     }
-    if (!usb_msc_ready()) { DIAG("usb: no drive within timeout\n"); return false; }
-    DIAG("usb drive: [%s] %u blocks x %u\n", usb_msc_drive_name(),
-         (unsigned)usb_msc_block_count(), (unsigned)usb_msc_block_size());
-    FRESULT fr = f_mount(&s_usbfs, "1:", 1);
-    if (fr != FR_OK) { DIAG("usb f_mount: %d\n", fr); return false; }
-    return true;
+    if (usb_msc_ready() && f_mount(&s_usbfs, "1:", 1) == FR_OK) {
+        s_usb_mounted = true;
+        DIAG("usb drive: [%s] %u blocks x %u\n", usb_msc_drive_name(),
+             (unsigned)usb_msc_block_count(), (unsigned)usb_msc_block_size());
+    } else {
+        DIAG("usb: no drive at boot\n");
+    }
 }
 
 // ---- FatFS ramdisk: format + populate with the baked-in ROM carts ------------
@@ -216,22 +259,14 @@ int main(void) {
     p8_set_present_cb(present_frame);
     p8_set_loop_break_cb(cart_loop_break);   // exit a running cart on a MENU tap
 
-    // Build the cart list: baked-in ROM carts first (always present), then any on a
-    // USB thumb drive. ROM-first means audio + visuals appear immediately at boot.
-    for (int i = 0; i < fw2_cart_count && s_ncarts < MAX_CARTS; i++) {
-        snprintf(s_cart_paths[s_ncarts], sizeof s_cart_paths[0], "0:/%s", fw2_carts[i].name);
-        s_ncarts++;
-    }
-    int rom_carts = s_ncarts;
-    if (mount_usb_volume()) {
-        scan_dir("1:/carts");
-        scan_dir("1:/");
-    }
-    DIAG("total carts: %d (%d rom + %d usb)\n", s_ncarts, rom_carts, s_ncarts - rom_carts);
+    // Build the initial cart list: ROM carts (always) + any USB carts present at boot.
+    usb_host_boot();
+    rebuild_cart_list();
 
-    // Touch-driven loop: show the picker, run the tapped cart, return on a MENU tap.
+    // Touch-driven loop: show the picker (re-scanning on USB hotplug), run the tapped
+    // cart, return on a MENU tap.
     while (true) {
-        int idx = picker_run(s_cart_paths, s_ncarts, usb_msc_task);
+        int idx = picker_run(s_cart_paths, &s_ncarts, cart_list_poll);
         const char *path = s_cart_paths[idx];
 
         // The picker repainted the whole panel; restore the in-game controls and a
