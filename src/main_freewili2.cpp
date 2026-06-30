@@ -277,9 +277,12 @@ int main(void) {
 
     // Touch-driven loop: show the picker (re-scanning on USB hotplug); tapping a row
     // launches it, tapping the row's CODE marker views its source; MENU exits a cart.
+    // `focus` keeps the last-used cart selected so exiting returns to its page.
+    int focus = -1;
     while (true) {
         bool view_code = false;
-        int idx = picker_run(s_cart_paths, &s_ncarts, cart_list_poll, &view_code);
+        int idx = picker_run(s_cart_paths, &s_ncarts, cart_list_poll, &view_code, focus);
+        focus = idx;   // remember for the next return to the picker
         const char *path = s_cart_paths[idx];
 
         if (view_code) {

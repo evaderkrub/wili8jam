@@ -32,6 +32,8 @@ static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); 
 #define C_ROW_A    be(0x10A2)   // dark blue-gray
 #define C_ROW_B    be(0x2104)   // lighter blue-gray
 #define C_HILITE   be(0xFD20)   // orange (tap feedback)
+#define C_FOCUS    be(0x034A)   // teal-green (the last-used cart, on re-entry)
+#define C_MARK     be(0xFFE0)   // yellow (focus left-stripe)
 #define C_BTN_ON   be(0x4208)   // active footer button
 #define C_BTN_OFF  be(0x1082)   // disabled footer button
 #define C_WHITE    be(0xFFFF)
@@ -61,7 +63,7 @@ static void draw_row(const char (*paths)[80], int idx, int r, uint16_t bg, uint1
     st7796_draw_text(12, y + (ROW_H - 16) / 2, 2, fg, bg, nm);
 }
 
-static void draw_page(const char (*paths)[80], int n, int page) {
+static void draw_page(const char (*paths)[80], int n, int page, int focus) {
     st7796_fill_screen(C_BG);
 
     st7796_fill_rect(0, 0, 480, TITLE_H, C_TITLE_BG);
@@ -71,10 +73,12 @@ static void draw_page(const char (*paths)[80], int n, int page) {
     for (int r = 0; r < ROWS_PER_PAGE; r++) {
         int idx = start + r;
         if (idx >= n) break;
-        uint16_t bg = (r & 1) ? C_ROW_B : C_ROW_A;
-        draw_row(paths, idx, r, bg, C_WHITE);
-        // Right-edge CODE marker (tap here to view source instead of launching).
         int ry = TITLE_H + r * ROW_H;
+        uint16_t bg = (idx == focus) ? C_FOCUS : ((r & 1) ? C_ROW_B : C_ROW_A);
+        draw_row(paths, idx, r, bg, C_WHITE);
+        if (idx == focus)
+            st7796_fill_rect(0, ry, 5, ROW_H, C_MARK);   // left stripe = last-used cart
+        // Right-edge CODE marker (tap here to view source instead of launching).
         st7796_fill_rect(ROW_CODE_X, ry, 480 - ROW_CODE_X, ROW_H, be(0x0208));
         st7796_draw_text(ROW_CODE_X + 12, ry + (ROW_H - 16) / 2, 2, be(0x9E7F), be(0x0208), "<>");
     }
@@ -93,11 +97,14 @@ static void draw_page(const char (*paths)[80], int n, int page) {
     st7796_draw_text(210, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, C_BLACK, pg);
 }
 
-int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code) {
-    int page = 0;
+int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code,
+               int focus) {
+    // Open on the page holding the last-used cart so exiting a cart lands you back
+    // where you were, with that row highlighted (focus<0 or out of range = page 0).
+    int page = (focus >= 0 && focus < *pn) ? focus / ROWS_PER_PAGE : 0;
     if (out_view_code) *out_view_code = false;
-    draw_page(paths, *pn, page);
-    DIAG("picker: %d carts, %d page(s)\n", *pn, npages_of(*pn));
+    draw_page(paths, *pn, page, focus);
+    DIAG("picker: %d carts, %d page(s), focus %d\n", *pn, npages_of(*pn), focus);
 
     // Treat a finger already down on entry (e.g. the MENU-exit tap) as the prior
     // state so only a fresh press registers.
@@ -108,7 +115,7 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_v
         if (poll && poll()) {                      // USB hotplug -> list changed
             int np = npages_of(*pn);
             if (page >= np) page = np ? np - 1 : 0; // clamp if the list shrank
-            draw_page(paths, *pn, page);
+            draw_page(paths, *pn, page, focus);
         }
         int n = *pn;                               // current count (may change between passes)
         bool down = ft6336_poll(&tx, &ty);
@@ -119,9 +126,9 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_v
         int x = tx, y = ty;
         if (y >= FOOT_Y) {                         // footer
             if (x < FOOT_BTN_W) {
-                if (page > 0) { page--; draw_page(paths, n, page); }
+                if (page > 0) { page--; draw_page(paths, n, page, focus); }
             } else if (x >= 480 - FOOT_BTN_W) {
-                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page); }
+                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page, focus); }
             }
             continue;
         }

@@ -16,8 +16,11 @@ extern "C" {
 // *out_view_code=false; tapping the row's right-edge CODE marker sets *out_view_code
 // =true (view source instead of launch). `poll` (may be NULL) is called every loop
 // pass to service the USB host and detect hotplug; when it returns true the cart list
-// changed and the picker re-clamps the page and redraws. Repaints the whole panel.
-int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code);
+// changed and the picker re-clamps the page and redraws. `focus` is the index to open
+// on and highlight (the last-used cart) so exiting a cart returns to its page; pass <0
+// for the top. Repaints the whole panel.
+int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code,
+               int focus);
 
 #ifdef __cplusplus
 }
