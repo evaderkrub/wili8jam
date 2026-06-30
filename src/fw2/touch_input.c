@@ -16,6 +16,11 @@
 // flip touch coords to match the drawn controls. Verified on-device by tapping.
 #define TOUCH_FLIP_180 0
 
+// Per-touch RTT logging — handy during bring-up, but it fires on every zone change
+// and the bursty DIAG traffic shows up as frame-time spikes in the perf profiler.
+// Off by default; set to 1 to debug touch mapping.
+#define TOUCH_DEBUG_LOG 0
+
 #define VK_BASE 0xF0   // input.c virtual gamepad keycodes: +0 L,+1 R,+2 U,+3 D,+4 O,+5 X
 
 static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
@@ -83,10 +88,10 @@ void touch_input_update(void) {
             (int)y >= MENU_ZONE.y0 && (int)y <= MENU_ZONE.y1) {
             s_menu_req = true;   // tapped MENU -> request exit to picker
         }
+#if TOUCH_DEBUG_LOG
         static int last_log = -2;
         if (hit != last_log) { DIAG("touch (%u,%u) -> btn %d\n", x, y, hit); last_log = hit; }
-    } else {
-        static int cleared = 0; (void)cleared;
+#endif
     }
     // Drive all six buttons each frame (single-touch: at most one active).
     for (int b = 0; b <= 5; b++)

@@ -56,8 +56,40 @@ static void *lua_psram_alloc(void *ud, void *ptr, size_t osize, size_t nsize) {
 }
 
 // ---- Per-frame display present hook -------------------------------------------
+// Frame profiler (FW2_PERF_LOG): every PROF_N frames, log the average present (blit)
+// time and the average wall-clock frame period over RTT, so the 30 fps budget
+// (33.3 ms) and the ST7796 blit cost stay visible. Measured: blit ~20 ms (128 KB at
+// 62.5 MHz SPI, DMA-bound), steady frame 33.3 ms = 30.0 fps; dips are cart-side
+// per-frame CPU on input events, not the blit. Cheap; set to 0 to silence.
+#define FW2_PERF_LOG 1
+#define PROF_N 60
 static void present_frame(void) {
+#if FW2_PERF_LOG
+    static absolute_time_t s_last_present;
+    static bool   s_have_last = false;
+    static uint32_t s_n = 0;
+    static uint64_t s_blit_us = 0, s_period_us = 0;
+
+    absolute_time_t t0 = get_absolute_time();
     fw2_display_present(gfx_get_dvi_buffer());
+    absolute_time_t t1 = get_absolute_time();
+
+    s_blit_us += (uint64_t)absolute_time_diff_us(t0, t1);
+    if (s_have_last) s_period_us += (uint64_t)absolute_time_diff_us(s_last_present, t1);
+    s_last_present = t1;
+    s_have_last = true;
+
+    if (++s_n >= PROF_N) {
+        uint32_t blit = (uint32_t)(s_blit_us / s_n);
+        uint32_t period = (uint32_t)(s_period_us / (s_n - 1));
+        uint32_t fps_x10 = period ? (uint32_t)(10000000ull / period) : 0;
+        DIAG("perf: blit=%u us  frame=%u us  (~%u.%u fps)\n",
+             blit, period, fps_x10 / 10, fps_x10 % 10);
+        s_n = 0; s_blit_us = 0; s_period_us = 0; s_have_last = false;
+    }
+#else
+    fw2_display_present(gfx_get_dvi_buffer());
+#endif
 }
 
 // ---- Per-frame game-loop break: poll touch, exit to picker on a MENU tap -------
