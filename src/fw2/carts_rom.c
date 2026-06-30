@@ -57,9 +57,21 @@ static const char cart_plasma[] =
     " print(\"plasma\",2,2,7)\n"
     "end\n";
 
+// Audio self-test: loops one square-wave sfx forever (header loopend=0x20).
+static const char cart_audiotest[] =
+    "pico-8 cartridge // http://www.pico-8.com\n"
+    "version 42\n"
+    "__lua__\n"
+    "function _init() sfx(0) end\n"
+    "function _update() if stat(20)<0 then sfx(0) end end\n"
+    "function _draw() cls(3) print(\"audio test\",34,58,7) print(\"sfx0 square tone\",26,68,6) end\n"
+    "__sfx__\n"
+    "000800201815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150\n";
+
 const fw2_cart_t fw2_carts[] = {
     { "demo.p8",   cart_demo,   sizeof(cart_demo)   - 1 },
     { "bounce.p8", cart_bounce, sizeof(cart_bounce) - 1 },
     { "plasma.p8", cart_plasma, sizeof(cart_plasma) - 1 },
+    { "audiotest.p8", cart_audiotest, sizeof(cart_audiotest) - 1 },  // square-tone audio check
 };
 const int fw2_cart_count = (int)(sizeof(fw2_carts) / sizeof(fw2_carts[0]));

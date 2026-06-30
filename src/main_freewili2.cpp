@@ -175,18 +175,18 @@ int main(void) {
     p8_set_present_cb(present_frame);
     p8_set_loop_break_cb(cart_timebox_break);   // time-box each cart (no input yet)
 
-    // Build the cart list: USB thumb drive (if present) first, then ROM carts.
-    if (mount_usb_volume()) {
-        scan_dir("1:/carts");
-        scan_dir("1:/");
-        DIAG("usb carts found: %d\n", s_ncarts);
-    }
-    int usb_carts = s_ncarts;
+    // Build the cart list: baked-in ROM carts first (always present), then any on a
+    // USB thumb drive. ROM-first means audio + visuals appear immediately at boot.
     for (int i = 0; i < fw2_cart_count && s_ncarts < MAX_CARTS; i++) {
         snprintf(s_cart_paths[s_ncarts], sizeof s_cart_paths[0], "0:/%s", fw2_carts[i].name);
         s_ncarts++;
     }
-    DIAG("total carts: %d (%d usb + %d rom)\n", s_ncarts, usb_carts, s_ncarts - usb_carts);
+    int rom_carts = s_ncarts;
+    if (mount_usb_volume()) {
+        scan_dir("1:/carts");
+        scan_dir("1:/");
+    }
+    DIAG("total carts: %d (%d rom + %d usb)\n", s_ncarts, rom_carts, s_ncarts - rom_carts);
 
     // Auto-cycle all carts, ~10 s each, until the touch-driven picker (Phase 5).
     int idx = 0;

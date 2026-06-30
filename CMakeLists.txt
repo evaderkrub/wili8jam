@@ -159,6 +159,7 @@ add_executable(wili8jam_freewili2
     src/fw2/display_fw2.c
     src/fw2/psram_fw2.c
     src/fw2/audio_fw2.c
+    src/fw2/codec_nau88c10.c
     src/fw2/diskio_fw2.c
     src/fw2/host_stubs.c
     src/fw2/carts_rom.c
@@ -222,6 +223,8 @@ target_link_libraries(wili8jam_freewili2 PRIVATE
     hardware_i2c
     hardware_pio
 )
+
+pico_generate_pio_header(wili8jam_freewili2 ${CMAKE_CURRENT_SOURCE_DIR}/src/fw2/i2s_duplex.pio)
 
 target_compile_definitions(wili8jam_freewili2 PRIVATE PICO_STACK_SIZE=0x1000)
 
