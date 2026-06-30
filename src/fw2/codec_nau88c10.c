@@ -1,5 +1,5 @@
 // src/audio/codec_nau88c10.c — register sequence vendored from the proven FW2
-// driver (rpAudioCodecnau88c10.cpp). One change: reg 0x07 SMPLR = 16 kHz
+// driver (rpAudioCodecnau88c10.cpp). One change: reg 0x07 SMPLR = 24 kHz
 // (vendor ran 8 kHz = 0x000a). Codec is an I2S slave clocked MCLK-direct
 // (reg 0x06 = 0x0000): we must supply MCLK = 256*fs (PWM, see audio_i2s.c).
 #include "codec_nau88c10.h"
@@ -88,7 +88,7 @@ void codec_nau88c10_init(void) {
     codec_write(0x35, 0x0040);
     codec_nau88c10_set_output(CODEC_OUT_SPEAKER);
 
-    DIAG("codec: nau88c10 init done (16 kHz, speaker)\n");
+    DIAG("codec: nau88c10 init done (24 kHz, speaker)\n");
 }
 
 // Output routing for the NAU88C10 on the FreeWili-2 board, derived EMPIRICALLY
