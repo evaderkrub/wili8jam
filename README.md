@@ -1,8 +1,8 @@
 # wili8jam
 
-A PICO-8-compatible fantasy console for the [Adafruit Fruit Jam](https://www.adafruit.com/product/6313) (RP2350B).
+A PICO-8-compatible fantasy console for the RP2350B, targeting two boards: the [Adafruit Fruit Jam](https://www.adafruit.com/product/6313) and the [FreeWili 2](https://freewili.com).
 
-Runs PICO-8 `.p8` and `.p8.png` cartridges from an SD card with DVI video output, I2S audio, and USB keyboard/mouse/gamepad input. Includes an interactive Lua REPL and on-device code editor.
+Runs PICO-8 `.p8` and `.p8.png` cartridges with the full game loop, graphics, audio, and input. On the **Fruit Jam** it drives DVI video, I2S audio, and USB keyboard/mouse/gamepad with an interactive Lua REPL and on-device code editor. On the **FreeWili 2** it drives the ST7796 LCD, NAU88C10 audio, and FT6336U capacitive touch, loading carts from a USB thumb drive or baked-in ROM.
 
 ## Features
 
@@ -16,6 +16,23 @@ Runs PICO-8 `.p8` and `.p8.png` cartridges from an SD card with DVI video output
 - **Cart picker UI** -- browse and launch cartridges from the SD card
 - **USB input** -- keyboard, mouse, and gamepad via PIO-USB host (simultaneous with USB serial)
 - **8 MB PSRAM heap** -- Lua allocations backed by TLSF allocator on external PSRAM
+
+## Targets
+
+The PICO-8 engine is shared; each board has its own backend, selected at build time with `-DWILI8_TARGET` (default `fruitjam`).
+
+| | Fruit Jam (default) | FreeWili 2 |
+|-|-|-|
+| **SoC** | RP2350B | RP2350B |
+| **Display** | DVI 640x480 via HSTX, 128x128 @ 3x | ST7796 480x320 SPI, 128x128 @ 2x centered |
+| **Audio** | TLV320DAC3100 (I2S) | NAU88C10 (I2S) |
+| **Input** | USB keyboard / mouse / gamepad | FT6336U touch: on-screen d-pad + O/X, game-area touch -> mouse |
+| **Storage** | microSD (FAT32) | USB-MSC thumb drive (host mode) + baked-in ROM carts |
+| **UI** | REPL + on-device editor + cart picker | Touch cart picker + read-only code viewer |
+| **Flash** | UF2 over BOOTSEL | SWD via OpenOCD (debug probe) |
+| **Build target** | `wili8jam` | `wili8jam_freewili2` |
+
+Both targets share the 8 MB PSRAM Lua heap and the full PICO-8 API + preprocessor.
 
 ## Hardware
 
@@ -52,6 +69,25 @@ Output: `build/wili8jam.uf2` (~950 KB)
 ### Flash
 
 Hold BOOTSEL on the Fruit Jam while connecting USB-C, then copy `wili8jam.uf2` to the mounted drive.
+
+### FreeWili 2
+
+The FreeWili 2 backend builds the `wili8jam_freewili2` target and is flashed over SWD with a debug probe (no UF2/BOOTSEL). PowerShell helper scripts in `tools/fw2/` wrap the toolchain:
+
+```powershell
+tools/fw2/build.ps1     # configure + build (Ninja, -DWILI8_TARGET=freewili2)
+tools/fw2/flash.ps1     # program + verify + reset over OpenOCD (cmsis-dap)
+tools/fw2/rtt.ps1       # capture the SEGGER RTT log over the debug probe
+```
+
+Or configure manually:
+
+```bash
+cmake -B build-fw2 -G Ninja -DWILI8_TARGET=freewili2 -DPICO_PLATFORM=rp2350
+cmake --build build-fw2 --target wili8jam_freewili2
+```
+
+Carts load from a USB thumb drive (`/carts` or root); a set of license-clean carts is baked into the firmware as an always-present fallback.
 
 ### Tests
 
@@ -101,7 +137,9 @@ Press **ESC** from the REPL to enter the editor. Press **ESC** again to return t
 
 | File | Purpose |
 |------|---------|
-| `src/main.cpp` | Entry point, init sequence, REPL loop, Lua library registration |
+| `src/main.cpp` | Fruit Jam entry point, init sequence, REPL loop, Lua library registration |
+| `src/main_freewili2.cpp` | FreeWili 2 entry point: board bring-up, touch-driven cart picker loop |
+| `src/fw2/` | FreeWili 2 backend: ST7796 display, NAU88C10 audio, FT6336U touch, USB-MSC host, PSRAM, baked ROM carts |
 | `src/dvi.c/h` | HSTX DVI driver: 640x480@60Hz timing, DMA command list, TMDS encoding |
 | `src/gfx.c/h` | 128x128 4-bit indexed framebuffer, drawing primitives, font rendering |
 | `src/audio.c/h` | I2S codec init (I2C), PIO program, DMA ISR, 4-channel basic synth |
