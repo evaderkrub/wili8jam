@@ -268,6 +268,13 @@ int main(void) {
     luaL_requiref(L, "input", luaopen_input, 1); lua_pop(L, 1);
     luaL_requiref(L, "audio", luaopen_audio, 1); lua_pop(L, 1);
 
+    // Snapshot the builtin globals AFTER all APIs/modules are registered. The picker
+    // reuses one lua_State across every cart, so p8_cart_run -> p8_cleanup_globals must
+    // strip each cart's user globals and restore overwritten builtins before the next
+    // cart loads. Without this the snapshot is absent and cleanup is a no-op, so e.g. a
+    // cart that uses `t` as a number clobbers the builtin t() and the NEXT cart crashes.
+    p8_snapshot_globals(L);
+
     p8_set_present_cb(present_frame);
     p8_set_loop_break_cb(cart_loop_break);   // exit a running cart on a MENU tap
 

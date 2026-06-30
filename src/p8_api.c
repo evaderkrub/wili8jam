@@ -2564,11 +2564,12 @@ void p8_snapshot_globals(lua_State *L) {
     lua_pushnil(L);
     while (lua_next(L, -2) != 0) {
         // Stack: snapshot_table, _G, key, value
-        lua_pop(L, 1); // pop value, keep key
-        // Copy key and set snapshot[key] = true
-        lua_pushvalue(L, -1); // copy key
-        lua_pushboolean(L, 1);
-        lua_settable(L, -5); // snapshot[key] = true
+        // Store snapshot[key] = value (the builtin itself), so cleanup can both
+        // detect builtins (non-nil lookup) AND restore one a cart overwrote.
+        lua_pushvalue(L, -2); // copy key
+        lua_pushvalue(L, -2); // copy value
+        lua_settable(L, -6);  // snapshot[key] = value
+        lua_pop(L, 1);        // pop value, keep key for next lua_next
     }
     lua_pop(L, 1); // pop _G
 
@@ -2619,6 +2620,22 @@ void p8_cleanup_globals(lua_State *L) {
             lua_pushnil(L);
             lua_settable(L, g_idx); // _G[key] = nil
         }
+    }
+
+    // Restore every builtin to its snapshot value. A cart may OVERWRITE a builtin
+    // global (e.g. using `t` as a number clobbers the builtin t()/time(), or `add`,
+    // `del`, etc.) — those keys are in the snapshot, so the removal pass above leaves
+    // the cart's bad value in place. Without this, the next cart inherits it and dies
+    // ("attempt to call a number value (global 't')"). PICO-8 resets the whole
+    // environment between carts; restoring builtins emulates that. (Modifying values
+    // of existing keys in the snapshot table during traversal is permitted by Lua.)
+    lua_pushnil(L);
+    while (lua_next(L, snap_idx) != 0) {
+        // stack: ... key value
+        lua_pushvalue(L, -2);   // copy key
+        lua_pushvalue(L, -2);   // copy value
+        lua_settable(L, g_idx); // _G[key] = snapshot[key]
+        lua_pop(L, 1);          // pop value, keep key for next lua_next
     }
 
     lua_pop(L, 3); // pop collect, _G, snapshot
