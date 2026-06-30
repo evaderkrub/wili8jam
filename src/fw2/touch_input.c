@@ -1,0 +1,76 @@
+// src/fw2/touch_input.c — FT6336U touch -> on-screen controls -> PICO-8 buttons.
+//
+// The 256x256 game image sits centered at panel x[112..367]. The left panel
+// (x<112) hosts a d-pad; the right panel (x>367) hosts O and X. A single touch
+// maps to one button, injected into the engine via input.c's virtual gamepad
+// keycodes 0xF0..0xF5 (left,right,up,down,O,X for player 0).
+#include <stdbool.h>
+#include <stdint.h>
+#include "touch_input.h"
+#include "ft6336.h"
+#include "st7796.h"
+#include "diag.h"
+#include "input.h"
+
+// If the touch panel's orientation is 180deg from the display (board mounting),
+// flip touch coords to match the drawn controls. Verified on-device by tapping.
+#define TOUCH_FLIP_180 0
+
+#define VK_BASE 0xF0   // input.c virtual gamepad keycodes: +0 L,+1 R,+2 U,+3 D,+4 O,+5 X
+
+static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
+
+// Button zones in panel coordinates (x:0..479, y:0..319).
+typedef struct { int x0, y0, x1, y1, btn; const char *label; } zone_t;
+static const zone_t ZONES[] = {
+    {  8,  40, 104, 116, 2, "UP"   },   // d-pad up
+    {  8, 204, 104, 280, 3, "DN"   },   // d-pad down
+    {  0, 122,  52, 198, 0, "<"    },   // d-pad left
+    { 60, 122, 111, 198, 1, ">"    },   // d-pad right
+    {380,  56, 471, 146, 4, "O"    },   // O button
+    {380, 174, 471, 264, 5, "X"    },   // X button
+};
+#define NZONES ((int)(sizeof(ZONES)/sizeof(ZONES[0])))
+
+static void draw_controls(void) {
+    uint16_t box = be(0x2945);   // dark slate
+    uint16_t fg  = be(0xFFFF);   // white
+    for (int i = 0; i < NZONES; i++) {
+        const zone_t *z = &ZONES[i];
+        int w = z->x1 - z->x0, h = z->y1 - z->y0;
+        st7796_fill_rect(z->x0, z->y0, w, h, box);
+        // center the (1-2 char) label, scale 3 (cell ~18x24)
+        int tw = (int)6 * 3 * 2;  // approx for up to 2 chars
+        st7796_draw_text(z->x0 + (w - tw) / 2, z->y0 + (h - 24) / 2, 3, fg, box, z->label);
+    }
+}
+
+bool touch_input_init(void) {
+    bool ok = ft6336_init();
+    DIAG("ft6336_init: %s\n", ok ? "ok" : "FAILED");
+    draw_controls();
+    return ok;
+}
+
+void touch_input_update(void) {
+    uint16_t x = 0, y = 0;
+    int hit = -1;
+    if (ft6336_poll(&x, &y)) {
+#if TOUCH_FLIP_180
+        x = 479 - x; y = 319 - y;
+#endif
+        for (int i = 0; i < NZONES; i++) {
+            const zone_t *z = &ZONES[i];
+            if ((int)x >= z->x0 && (int)x <= z->x1 && (int)y >= z->y0 && (int)y <= z->y1) {
+                hit = z->btn; break;
+            }
+        }
+        static int last_log = -2;
+        if (hit != last_log) { DIAG("touch (%u,%u) -> btn %d\n", x, y, hit); last_log = hit; }
+    } else {
+        static int cleared = 0; (void)cleared;
+    }
+    // Drive all six buttons each frame (single-touch: at most one active).
+    for (int b = 0; b <= 5; b++)
+        input_key_callback((uint8_t)(VK_BASE + b), 0, b == hit, 0);
+}

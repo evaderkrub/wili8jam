@@ -34,6 +34,7 @@ extern "C" {
 #include "p8_sfx.h"
 #include "p8_preprocess.h"
 #include "usb/usb_msc.h"
+#include "touch_input.h"
 }
 
 // ---- PSRAM Lua heap (TLSF) ----------------------------------------------------
@@ -56,7 +57,8 @@ static void present_frame(void) {
 // ---- Auto-cycle: time-box each cart (until touch-driven picker in Phase 5) -----
 static absolute_time_t s_cart_deadline;
 static int cart_timebox_break(void) {
-    usb_msc_task();   // keep the USB host alive across frames (hotplug-safe)
+    usb_msc_task();        // keep the USB host alive across frames (hotplug-safe)
+    touch_input_update();  // poll touch + inject PICO-8 buttons (before _update reads btn)
     return absolute_time_diff_us(get_absolute_time(), s_cart_deadline) <= 0;
 }
 
@@ -137,6 +139,7 @@ int main(void) {
     DIAG("clk_sys=%u Hz\n", (unsigned)clock_get_hz(clk_sys));
 
     fw2_display_init();
+    touch_input_init();        // FT6336U + draw on-screen d-pad / O / X into the panels
     board_backlight_set(40);   // dim so the verification camera doesn't clip
 
     // PSRAM: first RAMDISK_BYTES = FatFS ramdisk, remainder = Lua TLSF heap.
@@ -192,8 +195,8 @@ int main(void) {
     int idx = 0;
     while (true) {
         const char *path = s_cart_paths[idx];
-        DIAG("running cart %s\n", path);
         s_cart_deadline = make_timeout_time_ms(10000);
+        DIAG("running cart %s\n", path);
         int rc = p8_cart_run(L, path);
         DIAG("cart %s exited (%d)\n", path, rc);
         idx = (idx + 1) % s_ncarts;

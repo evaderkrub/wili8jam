@@ -68,10 +68,37 @@ static const char cart_audiotest[] =
     "__sfx__\n"
     "000800201815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150181501815018150\n";
 
+// Input/touch test: a d-pad-moved cursor + pressed-button labels.
+static const char cart_inputtest[] =
+    "pico-8 cartridge // http://www.pico-8.com\n"
+    "version 42\n"
+    "__lua__\n"
+    "cx=64 cy=64\n"
+    "function _update()\n"
+    " if btn(0) then cx-=2 end\n"
+    " if btn(1) then cx+=2 end\n"
+    " if btn(2) then cy-=2 end\n"
+    " if btn(3) then cy+=2 end\n"
+    " cx=mid(2,cx,125) cy=mid(2,cy,125)\n"
+    "end\n"
+    "function _draw()\n"
+    " cls(1)\n"
+    " print(\"touch test\",38,3,7)\n"
+    " if btn(0) then print(\"left\",4,20,8) end\n"
+    " if btn(1) then print(\"right\",4,28,8) end\n"
+    " if btn(2) then print(\"up\",4,36,8) end\n"
+    " if btn(3) then print(\"down\",4,44,8) end\n"
+    " if btn(4) then print(\"o\",4,52,11) end\n"
+    " if btn(5) then print(\"x\",4,60,12) end\n"
+    " local c=7 if btn(4) then c=11 elseif btn(5) then c=12 end\n"
+    " circfill(cx,cy,4,c)\n"
+    "end\n";
+
 const fw2_cart_t fw2_carts[] = {
     { "demo.p8",   cart_demo,   sizeof(cart_demo)   - 1 },
     { "bounce.p8", cart_bounce, sizeof(cart_bounce) - 1 },
     { "plasma.p8", cart_plasma, sizeof(cart_plasma) - 1 },
+    { "inputtest.p8", cart_inputtest, sizeof(cart_inputtest) - 1 },  // touch -> btn check
     { "audiotest.p8", cart_audiotest, sizeof(cart_audiotest) - 1 },  // square-tone audio check
 };
 const int fw2_cart_count = (int)(sizeof(fw2_carts) / sizeof(fw2_carts[0]));
