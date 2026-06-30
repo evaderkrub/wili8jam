@@ -6,7 +6,8 @@
 param(
     [int]$Seconds = 6,
     [int]$Port    = 9090,
-    [int]$AdapterKHz = 5000
+    [int]$AdapterKHz = 5000,
+    [switch]$Reset
 )
 $ErrorActionPreference = 'Stop'
 $PicoRoot   = "$env:USERPROFILE/.pico-sdk"
@@ -16,9 +17,11 @@ $OcdScripts = "$PicoRoot/openocd/0.12.0+dev/scripts"
 # All multi-word commands go in a .tcl script (passed via -f) so we never have to
 # put space-containing args through Start-Process -ArgumentList (which splits them).
 # RP2350 SRAM: 0x20000000, 512 KB.
+$resetLine = if ($Reset) { "reset run" } else { "" }
 $tcl = @"
 adapter speed $AdapterKHz
 init
+$resetLine
 rtt setup 0x20000000 0x80000 "SEGGER RTT"
 rtt start
 rtt server start $Port 0
