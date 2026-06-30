@@ -165,6 +165,7 @@ add_executable(wili8jam_freewili2
     src/fw2/carts_rom.c
     src/fw2/ft6336.c
     src/fw2/touch_input.c
+    src/fw2/picker.c
     # --- Native USB-MSC host stack (no TinyUSB) ---
     src/fw2/usb/usb_core.c
     src/fw2/usb/usb_hcd.c

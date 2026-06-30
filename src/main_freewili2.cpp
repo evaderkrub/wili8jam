@@ -35,6 +35,8 @@ extern "C" {
 #include "p8_preprocess.h"
 #include "usb/usb_msc.h"
 #include "touch_input.h"
+#include "picker.h"
+#include "st7796.h"
 }
 
 // ---- PSRAM Lua heap (TLSF) ----------------------------------------------------
@@ -54,12 +56,11 @@ static void present_frame(void) {
     fw2_display_present(gfx_get_dvi_buffer());
 }
 
-// ---- Auto-cycle: time-box each cart (until touch-driven picker in Phase 5) -----
-static absolute_time_t s_cart_deadline;
-static int cart_timebox_break(void) {
+// ---- Per-frame game-loop break: poll touch, exit to picker on a MENU tap -------
+static int cart_loop_break(void) {
     usb_msc_task();        // keep the USB host alive across frames (hotplug-safe)
     touch_input_update();  // poll touch + inject PICO-8 buttons (before _update reads btn)
-    return absolute_time_diff_us(get_absolute_time(), s_cart_deadline) <= 0;
+    return touch_input_menu_requested() ? 1 : 0;   // MENU tapped -> break back to picker
 }
 
 // ---- Cart list (ROM volume 0: + USB volume 1:) --------------------------------
@@ -176,7 +177,7 @@ int main(void) {
     luaL_requiref(L, "audio", luaopen_audio, 1); lua_pop(L, 1);
 
     p8_set_present_cb(present_frame);
-    p8_set_loop_break_cb(cart_timebox_break);   // time-box each cart (no input yet)
+    p8_set_loop_break_cb(cart_loop_break);   // exit a running cart on a MENU tap
 
     // Build the cart list: baked-in ROM carts first (always present), then any on a
     // USB thumb drive. ROM-first means audio + visuals appear immediately at boot.
@@ -191,14 +192,19 @@ int main(void) {
     }
     DIAG("total carts: %d (%d rom + %d usb)\n", s_ncarts, rom_carts, s_ncarts - rom_carts);
 
-    // Auto-cycle all carts, ~10 s each, until the touch-driven picker (Phase 5).
-    int idx = 0;
+    // Touch-driven loop: show the picker, run the tapped cart, return on a MENU tap.
     while (true) {
+        int idx = picker_run(s_cart_paths, s_ncarts, usb_msc_task);
         const char *path = s_cart_paths[idx];
-        s_cart_deadline = make_timeout_time_ms(10000);
+
+        // The picker repainted the whole panel; restore the in-game controls and a
+        // black background before the cart's first present blits the image window.
+        st7796_fill_screen(0x0000);
+        touch_input_draw_controls();
+        touch_input_menu_requested();   // clear any stale MENU flag before running
+
         DIAG("running cart %s\n", path);
         int rc = p8_cart_run(L, path);
         DIAG("cart %s exited (%d)\n", path, rc);
-        idx = (idx + 1) % s_ncarts;
     }
 }

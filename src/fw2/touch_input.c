@@ -32,7 +32,12 @@ static const zone_t ZONES[] = {
 };
 #define NZONES ((int)(sizeof(ZONES)/sizeof(ZONES[0])))
 
-static void draw_controls(void) {
+// Exit-to-menu button: top-left, in the black strip above the d-pad. Tapping it
+// trips s_menu_req so the running cart's game loop breaks back to the picker.
+static const zone_t MENU_ZONE = { 4, 2, 108, 36, -1, "MENU" };
+static volatile bool s_menu_req = false;
+
+void touch_input_draw_controls(void) {
     uint16_t box = be(0x2945);   // dark slate
     uint16_t fg  = be(0xFFFF);   // white
     for (int i = 0; i < NZONES; i++) {
@@ -43,12 +48,21 @@ static void draw_controls(void) {
         int tw = (int)6 * 3 * 2;  // approx for up to 2 chars
         st7796_draw_text(z->x0 + (w - tw) / 2, z->y0 + (h - 24) / 2, 3, fg, box, z->label);
     }
+    // MENU exit button (scale 2, cell 12x16; "MENU" = 4 chars = 48 px).
+    uint16_t mbg = be(0x8000);   // dark red
+    int mw = MENU_ZONE.x1 - MENU_ZONE.x0, mh = MENU_ZONE.y1 - MENU_ZONE.y0;
+    st7796_fill_rect(MENU_ZONE.x0, MENU_ZONE.y0, mw, mh, mbg);
+    st7796_draw_text(MENU_ZONE.x0 + (mw - 48) / 2, MENU_ZONE.y0 + (mh - 16) / 2, 2, fg, mbg, "MENU");
+}
+
+bool touch_input_menu_requested(void) {
+    bool r = s_menu_req; s_menu_req = false; return r;
 }
 
 bool touch_input_init(void) {
     bool ok = ft6336_init();
     DIAG("ft6336_init: %s\n", ok ? "ok" : "FAILED");
-    draw_controls();
+    touch_input_draw_controls();
     return ok;
 }
 
@@ -64,6 +78,10 @@ void touch_input_update(void) {
             if ((int)x >= z->x0 && (int)x <= z->x1 && (int)y >= z->y0 && (int)y <= z->y1) {
                 hit = z->btn; break;
             }
+        }
+        if ((int)x >= MENU_ZONE.x0 && (int)x <= MENU_ZONE.x1 &&
+            (int)y >= MENU_ZONE.y0 && (int)y <= MENU_ZONE.y1) {
+            s_menu_req = true;   // tapped MENU -> request exit to picker
         }
         static int last_log = -2;
         if (hit != last_log) { DIAG("touch (%u,%u) -> btn %d\n", x, y, hit); last_log = hit; }

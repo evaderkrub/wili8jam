@@ -10,8 +10,17 @@ extern "C" {
 bool touch_input_init(void);
 
 // Poll once (call every frame): map a single touch to a control zone and inject the
-// corresponding PICO-8 button (player 0) into the engine input state.
+// corresponding PICO-8 button (player 0) into the engine input state. Also detects a
+// tap on the on-screen MENU button (see touch_input_menu_requested).
 void touch_input_update(void);
+
+// Redraw the on-screen d-pad / O / X / MENU controls into the side panels. Call
+// after something (e.g. the cart picker) has overwritten them, before resuming a cart.
+void touch_input_draw_controls(void);
+
+// Returns (and clears) whether the MENU button was tapped since the last call. The
+// cart game-loop break hook uses this to exit the running cart back to the picker.
+bool touch_input_menu_requested(void);
 
 #ifdef __cplusplus
 }

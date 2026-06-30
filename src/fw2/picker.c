@@ -1,0 +1,132 @@
+// src/fw2/picker.c — full-screen touch cart picker (ST7796 + FT6336U).
+//
+// A paged list: a title bar, up to ROWS_PER_PAGE tappable cart rows, and a
+// PREV / page / NEXT footer. A fresh touch (press edge) in a row launches that
+// cart; in the footer it pages. Drawn with the ST7796 native primitives over
+// the whole 480x320 panel (the picker owns the screen — no engine framebuffer).
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <strings.h>
+#include "pico/stdlib.h"
+#include "picker.h"
+#include "st7796.h"
+#include "ft6336.h"
+#include "diag.h"
+
+static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
+
+// Layout (panel coords, 0..479 x 0..319).
+#define TITLE_H        40
+#define ROW_H          34
+#define FOOT_H         40
+#define FOOT_Y         (320 - FOOT_H)                 // 280
+#define ROWS_PER_PAGE  ((FOOT_Y - TITLE_H) / ROW_H)   // 7
+#define FOOT_BTN_W     120
+
+// Colors (logical RGB565; be() swaps to the panel's big-endian wire order).
+#define C_BG       be(0x0000)
+#define C_TITLE_BG be(0x28A8)   // dark teal
+#define C_ROW_A    be(0x10A2)   // dark blue-gray
+#define C_ROW_B    be(0x2104)   // lighter blue-gray
+#define C_HILITE   be(0xFD20)   // orange (tap feedback)
+#define C_BTN_ON   be(0x4208)   // active footer button
+#define C_BTN_OFF  be(0x1082)   // disabled footer button
+#define C_WHITE    be(0xFFFF)
+#define C_BLACK    be(0x0000)
+#define C_DIM      be(0x8410)   // index tag
+
+// Strip directory + .p8/.p8.png extension to a short display name.
+static void disp_name(const char *path, char *out, size_t cap) {
+    const char *base = strrchr(path, '/');
+    base = base ? base + 1 : path;
+    size_t l = strlen(base);
+    if (l >= 7 && strcasecmp(base + l - 7, ".p8.png") == 0) l -= 7;
+    else if (l >= 3 && strcasecmp(base + l - 3, ".p8") == 0) l -= 3;
+    if (l > 30) l = 30;            // keep clear of the right-side index tag
+    if (l >= cap) l = cap - 1;
+    memcpy(out, base, l);
+    out[l] = 0;
+}
+
+static int npages_of(int n) { return (n + ROWS_PER_PAGE - 1) / ROWS_PER_PAGE; }
+
+static void draw_row(const char (*paths)[80], int idx, int r, uint16_t bg, uint16_t fg) {
+    int y = TITLE_H + r * ROW_H;
+    st7796_fill_rect(0, y, 480, ROW_H, bg);
+    char nm[40];
+    disp_name(paths[idx], nm, sizeof nm);
+    st7796_draw_text(12, y + (ROW_H - 16) / 2, 2, fg, bg, nm);
+}
+
+static void draw_page(const char (*paths)[80], int n, int page) {
+    st7796_fill_screen(C_BG);
+
+    st7796_fill_rect(0, 0, 480, TITLE_H, C_TITLE_BG);
+    st7796_draw_text(10, (TITLE_H - 16) / 2, 2, C_WHITE, C_TITLE_BG, "WILI8  SELECT CART");
+
+    int start = page * ROWS_PER_PAGE;
+    for (int r = 0; r < ROWS_PER_PAGE; r++) {
+        int idx = start + r;
+        if (idx >= n) break;
+        uint16_t bg = (r & 1) ? C_ROW_B : C_ROW_A;
+        draw_row(paths, idx, r, bg, C_WHITE);
+        char num[8];
+        snprintf(num, sizeof num, "%d", idx + 1);
+        st7796_draw_text(444, TITLE_H + r * ROW_H + (ROW_H - 16) / 2, 2, C_DIM, bg, num);
+    }
+
+    int npages = npages_of(n);
+    bool has_prev = page > 0, has_next = page < npages - 1;
+    st7796_fill_rect(0, FOOT_Y, 480, FOOT_H, C_BLACK);
+    uint16_t pbg = has_prev ? C_BTN_ON : C_BTN_OFF;
+    uint16_t nbg = has_next ? C_BTN_ON : C_BTN_OFF;
+    st7796_fill_rect(0, FOOT_Y, FOOT_BTN_W, FOOT_H, pbg);
+    st7796_draw_text(20, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, pbg, "<PREV");
+    st7796_fill_rect(480 - FOOT_BTN_W, FOOT_Y, FOOT_BTN_W, FOOT_H, nbg);
+    st7796_draw_text(480 - FOOT_BTN_W + 20, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, nbg, "NEXT>");
+    char pg[16];
+    snprintf(pg, sizeof pg, "%d/%d", page + 1, npages);
+    st7796_draw_text(210, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, C_BLACK, pg);
+}
+
+int picker_run(const char (*paths)[80], int n, void (*usb_poll)(void)) {
+    if (n <= 0) { DIAG("picker: no carts!\n"); while (1) tight_loop_contents(); }
+    int page = 0;
+    int npages = npages_of(n);
+    draw_page(paths, n, page);
+    DIAG("picker: %d carts, %d page(s)\n", n, npages);
+
+    // Treat a finger already down on entry (e.g. the MENU-exit tap) as the prior
+    // state so only a fresh press registers.
+    uint16_t tx = 0, ty = 0;
+    bool prev_down = ft6336_poll(&tx, &ty);
+
+    while (true) {
+        if (usb_poll) usb_poll();
+        bool down = ft6336_poll(&tx, &ty);
+        bool fresh = down && !prev_down;
+        prev_down = down;
+        if (!fresh) { sleep_ms(8); continue; }
+
+        int x = tx, y = ty;
+        if (y >= FOOT_Y) {                         // footer
+            if (x < FOOT_BTN_W) {
+                if (page > 0) { page--; draw_page(paths, n, page); }
+            } else if (x >= 480 - FOOT_BTN_W) {
+                if (page < npages - 1) { page++; draw_page(paths, n, page); }
+            }
+            continue;
+        }
+        if (y >= TITLE_H && y < TITLE_H + ROWS_PER_PAGE * ROW_H) {   // a cart row
+            int r = (y - TITLE_H) / ROW_H;
+            int idx = page * ROWS_PER_PAGE + r;
+            if (idx < n) {
+                draw_row(paths, idx, r, C_HILITE, C_BLACK);   // tap feedback
+                DIAG("picker: launch [%d] %s\n", idx, paths[idx]);
+                return idx;
+            }
+        }
+    }
+}
