@@ -37,6 +37,10 @@ extern "C" {
 #include "touch_input.h"
 #include "picker.h"
 #include "st7796.h"
+
+// Register the pico_stdio -> RTT driver (host_stubs.c) so the engine's --wrapped
+// printf surfaces over RTT; SDK printf bypasses the newlib _write shim.
+void fw2_stdio_rtt_init(void);
 }
 
 // ---- PSRAM Lua heap (TLSF) ----------------------------------------------------
@@ -133,6 +137,7 @@ static bool mount_rom_volume(void) {
 
 int main(void) {
     SEGGER_RTT_Init();
+    fw2_stdio_rtt_init();   // route the engine's --wrapped printf to RTT too
     DIAG("\n=== wili8 / freewili2 (phase3 engine + ROM carts) ===\n");
 
     board_init();
