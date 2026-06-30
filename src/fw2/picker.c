@@ -24,6 +24,7 @@ static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); 
 #define FOOT_Y         (320 - FOOT_H)                 // 280
 #define ROWS_PER_PAGE  ((FOOT_Y - TITLE_H) / ROW_H)   // 7
 #define FOOT_BTN_W     120
+#define ROW_CODE_X     412     // x >= this within a row = the CODE (view source) zone
 
 // Colors (logical RGB565; be() swaps to the panel's big-endian wire order).
 #define C_BG       be(0x0000)
@@ -72,9 +73,10 @@ static void draw_page(const char (*paths)[80], int n, int page) {
         if (idx >= n) break;
         uint16_t bg = (r & 1) ? C_ROW_B : C_ROW_A;
         draw_row(paths, idx, r, bg, C_WHITE);
-        char num[8];
-        snprintf(num, sizeof num, "%d", idx + 1);
-        st7796_draw_text(444, TITLE_H + r * ROW_H + (ROW_H - 16) / 2, 2, C_DIM, bg, num);
+        // Right-edge CODE marker (tap here to view source instead of launching).
+        int ry = TITLE_H + r * ROW_H;
+        st7796_fill_rect(ROW_CODE_X, ry, 480 - ROW_CODE_X, ROW_H, be(0x0208));
+        st7796_draw_text(ROW_CODE_X + 12, ry + (ROW_H - 16) / 2, 2, be(0x9E7F), be(0x0208), "<>");
     }
 
     int npages = npages_of(n);
@@ -91,8 +93,9 @@ static void draw_page(const char (*paths)[80], int n, int page) {
     st7796_draw_text(210, FOOT_Y + (FOOT_H - 16) / 2, 2, C_WHITE, C_BLACK, pg);
 }
 
-int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void)) {
+int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code) {
     int page = 0;
+    if (out_view_code) *out_view_code = false;
     draw_page(paths, *pn, page);
     DIAG("picker: %d carts, %d page(s)\n", *pn, npages_of(*pn));
 
@@ -126,8 +129,10 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void)) {
             int r = (y - TITLE_H) / ROW_H;
             int idx = page * ROWS_PER_PAGE + r;
             if (idx < n) {
-                draw_row(paths, idx, r, C_HILITE, C_BLACK);   // tap feedback
-                DIAG("picker: launch [%d] %s\n", idx, paths[idx]);
+                bool code = (x >= ROW_CODE_X);   // right-edge CODE zone vs body
+                if (out_view_code) *out_view_code = code;
+                draw_row(paths, idx, r, code ? be(0x0410) : C_HILITE, C_WHITE);  // tap feedback
+                DIAG("picker: %s [%d] %s\n", code ? "code" : "launch", idx, paths[idx]);
                 return idx;
             }
         }

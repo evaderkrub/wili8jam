@@ -36,6 +36,7 @@ extern "C" {
 #include "usb/usb_msc.h"
 #include "touch_input.h"
 #include "picker.h"
+#include "codeview.h"
 #include "st7796.h"
 
 // Register the pico_stdio -> RTT driver (host_stubs.c) so the engine's --wrapped
@@ -92,15 +93,26 @@ static void present_frame(void) {
 #endif
 }
 
-// ---- Per-frame game-loop break: poll touch, exit to picker on a MENU tap -------
+// ---- Per-frame game-loop break: poll touch, exit on MENU, pause+view on CODE -----
 static int cart_loop_break(void) {
     usb_msc_task();        // keep the USB host alive across frames (hotplug-safe)
     touch_input_update();  // poll touch + inject PICO-8 buttons (before _update reads btn)
+    if (touch_input_code_requested()) {   // CODE tapped -> pause, show source, resume
+        int len = 0;
+        const char *src = p8_editor_text(&len);
+        codeview_show(src, len, usb_msc_task);
+        // Repaint the in-game frame: black bars + controls; the next present (after
+        // _draw) repaints the 256x256 game window, so the cart resumes in place.
+        st7796_fill_screen(0x0000);
+        touch_input_draw_controls();
+        touch_input_menu_requested();   // discard stray flags from the viewer session
+        touch_input_code_requested();
+    }
     return touch_input_menu_requested() ? 1 : 0;   // MENU tapped -> break back to picker
 }
 
 // ---- Cart list (ROM volume 0: + USB volume 1:) --------------------------------
-#define MAX_CARTS 48
+#define MAX_CARTS 64
 static char s_cart_paths[MAX_CARTS][80];
 static int  s_ncarts = 0;
 
@@ -263,11 +275,24 @@ int main(void) {
     usb_host_boot();
     rebuild_cart_list();
 
-    // Touch-driven loop: show the picker (re-scanning on USB hotplug), run the tapped
-    // cart, return on a MENU tap.
+    // Touch-driven loop: show the picker (re-scanning on USB hotplug); tapping a row
+    // launches it, tapping the row's CODE marker views its source; MENU exits a cart.
     while (true) {
-        int idx = picker_run(s_cart_paths, &s_ncarts, cart_list_poll);
+        bool view_code = false;
+        int idx = picker_run(s_cart_paths, &s_ncarts, cart_list_poll, &view_code);
         const char *path = s_cart_paths[idx];
+
+        if (view_code) {
+            // Load the cart's code only (no game loop) and show its source.
+            if (p8_cart_load(L, path) == 0) {
+                int len = 0;
+                const char *src = p8_editor_text(&len);
+                codeview_show(src, len, usb_msc_task);
+            } else {
+                DIAG("code: load failed for %s\n", path);
+            }
+            continue;   // back to the picker
+        }
 
         // The picker repainted the whole panel; restore the in-game controls and a
         // black background before the cart's first present blits the image window.

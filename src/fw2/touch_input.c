@@ -11,6 +11,7 @@
 #include "st7796.h"
 #include "diag.h"
 #include "input.h"
+#include "display_fw2.h"   // FW2_DST_X/Y/W/H, FW2_SCALE for game-area->mouse mapping
 
 // If the touch panel's orientation is 180deg from the display (board mounting),
 // flip touch coords to match the drawn controls. Verified on-device by tapping.
@@ -42,6 +43,11 @@ static const zone_t ZONES[] = {
 static const zone_t MENU_ZONE = { 4, 2, 108, 36, -1, "MENU" };
 static volatile bool s_menu_req = false;
 
+// View-code button: top-right (mirror of MENU). Tapping it trips s_code_req so the
+// game loop can pause and show the cart source, then resume.
+static const zone_t CODE_ZONE = { 372, 2, 476, 36, -1, "CODE" };
+static volatile bool s_code_req = false;
+
 void touch_input_draw_controls(void) {
     uint16_t box = be(0x2945);   // dark slate
     uint16_t fg  = be(0xFFFF);   // white
@@ -58,10 +64,19 @@ void touch_input_draw_controls(void) {
     int mw = MENU_ZONE.x1 - MENU_ZONE.x0, mh = MENU_ZONE.y1 - MENU_ZONE.y0;
     st7796_fill_rect(MENU_ZONE.x0, MENU_ZONE.y0, mw, mh, mbg);
     st7796_draw_text(MENU_ZONE.x0 + (mw - 48) / 2, MENU_ZONE.y0 + (mh - 16) / 2, 2, fg, mbg, "MENU");
+    // CODE button (top-right). "CODE" = 4 chars = 48 px at scale 2.
+    uint16_t cbg = be(0x0208);   // dark teal
+    int cw = CODE_ZONE.x1 - CODE_ZONE.x0, ch = CODE_ZONE.y1 - CODE_ZONE.y0;
+    st7796_fill_rect(CODE_ZONE.x0, CODE_ZONE.y0, cw, ch, cbg);
+    st7796_draw_text(CODE_ZONE.x0 + (cw - 48) / 2, CODE_ZONE.y0 + (ch - 16) / 2, 2, fg, cbg, "CODE");
 }
 
 bool touch_input_menu_requested(void) {
     bool r = s_menu_req; s_menu_req = false; return r;
+}
+
+bool touch_input_code_requested(void) {
+    bool r = s_code_req; s_code_req = false; return r;
 }
 
 bool touch_input_init(void) {
@@ -74,6 +89,7 @@ bool touch_input_init(void) {
 void touch_input_update(void) {
     uint16_t x = 0, y = 0;
     int hit = -1;
+    int mx = -1, my = -1;   // game-area mouse target in PICO-8 coords; -1 = no touch there
     if (ft6336_poll(&x, &y)) {
 #if TOUCH_FLIP_180
         x = 479 - x; y = 319 - y;
@@ -88,6 +104,18 @@ void touch_input_update(void) {
             (int)y >= MENU_ZONE.y0 && (int)y <= MENU_ZONE.y1) {
             s_menu_req = true;   // tapped MENU -> request exit to picker
         }
+        if ((int)x >= CODE_ZONE.x0 && (int)x <= CODE_ZONE.x1 &&
+            (int)y >= CODE_ZONE.y0 && (int)y <= CODE_ZONE.y1) {
+            s_code_req = true;   // tapped CODE -> request source view (pause)
+        }
+        // A touch inside the centered game image -> PICO-8 mouse (stat 32/33/34).
+        if ((int)x >= FW2_DST_X && (int)x < FW2_DST_X + FW2_DST_W &&
+            (int)y >= FW2_DST_Y && (int)y < FW2_DST_Y + FW2_DST_H) {
+            mx = ((int)x - FW2_DST_X) / FW2_SCALE;
+            my = ((int)y - FW2_DST_Y) / FW2_SCALE;
+            if (mx > 127) mx = 127;
+            if (my > 127) my = 127;
+        }
 #if TOUCH_DEBUG_LOG
         static int last_log = -2;
         if (hit != last_log) { DIAG("touch (%u,%u) -> btn %d\n", x, y, hit); last_log = hit; }
@@ -96,4 +124,11 @@ void touch_input_update(void) {
     // Drive all six buttons each frame (single-touch: at most one active).
     for (int b = 0; b <= 5; b++)
         input_key_callback((uint8_t)(VK_BASE + b), 0, b == hit, 0);
+    // Game-area touch drives the mouse: move to (mx,my) with the left button held
+    // while touching; otherwise release the button and hold position. The engine's
+    // relative API (no USB mouse on FW2) is the only writer, so absolute = delta.
+    if (mx >= 0)
+        input_mouse_update(mx - input_mouse_x(), my - input_mouse_y(), 0, 1);
+    else
+        input_mouse_update(0, 0, 0, 0);
 }

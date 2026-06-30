@@ -6,6 +6,7 @@
 // (no explicit redistribution license), so only license-clean content is baked.
 #include "carts_rom.h"
 #include "carts_rom_wiliwaves.h"   // project-original cart, embedded via xxd -i
+#include "carts_rom_custom.h"      // 8 original FreeWili2 carts (games + demos)
 
 static const char cart_demo[] =
     "pico-8 cartridge // http://www.pico-8.com\n"
@@ -66,8 +67,19 @@ static const char cart_inputtest[] =
     " circfill(cx,cy,4,c)\n"
     "end\n";
 
+#define CC(n) (const char *)cart_##n, cart_##n##_len   // custom-cart data+len pair
+
 const fw2_cart_t fw2_carts[] = {
-    { "wiliwaves.p8", (const char *)cart_wiliwaves, cart_wiliwaves_len }, // project-original real cart
+    // Original FreeWili2 carts (games + demos) — license-clean, baked.
+    { "fw2splash.p8",  CC(fw2splash)  },   // animated logo
+    { "flap.p8",       CC(flap)       },   // tap O to flap
+    { "snake.p8",      CC(snake)      },   // d-pad to turn
+    { "dodge.p8",      CC(dodge)      },   // hold left/right
+    { "whack.p8",      CC(whack)      },   // tap moles (game-area touch)
+    { "starfield.p8",  CC(starfield)  },   // warp, tap O
+    { "metaballs.p8",  CC(metaballs)  },   // smooth blobs
+    { "visualizer.p8", CC(visualizer) },   // audio bars
+    { "wiliwaves.p8", (const char *)cart_wiliwaves, cart_wiliwaves_len }, // project-original cart
     { "demo.p8",   cart_demo,   sizeof(cart_demo)   - 1 },               // tiny showcase
     { "inputtest.p8", cart_inputtest, sizeof(cart_inputtest) - 1 },      // touch -> btn check
     { "audiotest.p8", cart_audiotest, sizeof(cart_audiotest) - 1 },      // square-tone audio check

@@ -22,6 +22,10 @@ void touch_input_draw_controls(void);
 // cart game-loop break hook uses this to exit the running cart back to the picker.
 bool touch_input_menu_requested(void);
 
+// Returns (and clears) whether the CODE button was tapped since the last call. The
+// game-loop break hook uses this to pause and show the running cart's source.
+bool touch_input_code_requested(void);
+
 #ifdef __cplusplus
 }
 #endif
