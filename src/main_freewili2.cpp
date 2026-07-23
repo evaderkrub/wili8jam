@@ -240,7 +240,7 @@ int main(void) {
     fw2_display_init();
     touch_input_init();        // FT6336U (game-area touch -> PICO-8 mouse)
     hw_buttons_init();         // UART keyboard coprocessor (physical buttons)
-    board_backlight_set(40);   // dim so the verification camera doesn't clip
+    board_backlight_set(255);  // full brightness (drop to ~40 for camera-verification runs)
 
     // PSRAM: first RAMDISK_BYTES = FatFS ramdisk, remainder = Lua TLSF heap.
     size_t psz = psram_init();
