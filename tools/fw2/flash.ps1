@@ -16,6 +16,11 @@ if (-not (Test-Path $Elf)) { throw "ELF not found: $Elf (build first)" }
 
 $elfFwd = $Elf -replace '\\','/'
 
+# The FreeWili2 debug device exposes multiple CMSIS-DAP USB interfaces, one per
+# on-board processor; interface 0 is the display processor (RP2350B) that runs
+# this firmware. Pin it — without the pin OpenOCD grabs whichever enumerates
+# first, which can silently target the wrong chip.
+#
 # OpenOCD's RP2350 reset does NOT reset the DMA block, and firmware DMA channels
 # that write SRAM keep running while the cores are halted (the uartkbd UART-RX
 # ring runs in endless mode; audio RX streams too). A live channel scribbles over
@@ -23,6 +28,7 @@ $elfFwd = $Elf -replace '\\','/'
 # and verify fails with a checksum mismatch. Stop every channel (CTRL.EN=0, then
 # CHAN_ABORT) after reset-halt and before programming.
 $tcl = @"
+cmsis-dap usb interface 0
 adapter speed $AdapterKHz
 init
 reset halt
