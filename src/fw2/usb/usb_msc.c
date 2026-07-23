@@ -6,7 +6,7 @@
 #include <stdio.h>
 #include "pico/stdlib.h"
 
-typedef enum { ST_DISCONNECTED, ST_READY, ST_FAILED } msc_state_t;
+typedef enum { ST_DISCONNECTED, ST_HUB_WAIT, ST_READY, ST_FAILED } msc_state_t;
 
 static msc_state_t  state = ST_DISCONNECTED;
 static usb_device_t drive;          // the MSC device (addr 1 direct, 2 via hub)
@@ -135,6 +135,8 @@ static msc_result_t scsi_bringup(void) {
 // ---------------------------------------------------------------------------
 
 static absolute_time_t failed_retry_at;
+static absolute_time_t hub_wait_deadline;   // ST_HUB_WAIT: overall drive-wait window
+static absolute_time_t hub_scan_at;         // ST_HUB_WAIT: next port-scan time
 
 static void teardown(void) {
     state = ST_DISCONNECTED;
@@ -157,6 +159,19 @@ void usb_msc_init(void) {
     teardown();
 }
 
+// Shared enumeration tail: SCSI bring-up then READY (or FAILED).
+static void bringup_or_fail(void) {
+    toggle_in = toggle_out = 0;
+    msc_result_t br = scsi_bringup();
+    if (br == MSC_OK) {
+        state = ST_READY;
+    } else {
+        printf("msc: scsi bring-up failed (%d), sense=%06lx\n",
+               (int)br, (unsigned long)last_sense);
+        enter_failed();
+    }
+}
+
 void usb_msc_task(void) {
     switch (state) {
     case ST_DISCONNECTED: {
@@ -172,19 +187,20 @@ void usb_msc_task(void) {
         }
 
         if (dev.cfg.is_hub) {
-            // Hub passthrough (Task 10): find a drive on a hub port,
-            // reset it, enumerate it at address 2.
+            // Hub passthrough (Task 10): find a drive on a hub port, reset it,
+            // enumerate it at address 2. The drive wait is a state (one cheap
+            // port scan per task call from ST_HUB_WAIT) rather than a blocking
+            // 5 s loop — a blocking wait starved the input/game loops whenever
+            // no drive was present (the onboard hub always enumerates).
             if (usb_hub_attach(&dev) != HCD_OK) {
                 printf("msc: hub attach failed\n");
                 enter_failed();
                 return;
             }
-            if (usb_hub_wait_drive(&drive, 5000) != HCD_OK) {
-                printf("msc: no drive found behind hub\n");
-                enter_failed();
-                return;
-            }
-            via_hub = true;
+            state = ST_HUB_WAIT;
+            hub_wait_deadline = make_timeout_time_ms(5000);
+            hub_scan_at = get_absolute_time();    // first scan immediately
+            return;
         } else if (dev.cfg.is_msc) {
             drive = dev;
             via_hub = false;
@@ -193,17 +209,23 @@ void usb_msc_task(void) {
             enter_failed();
             return;
         }
-        toggle_in = toggle_out = 0;
-        msc_result_t br = scsi_bringup();
-        if (br == MSC_OK) {
-            state = ST_READY;
-        } else {
-            printf("msc: scsi bring-up failed (%d), sense=%06lx\n",
-                   (int)br, (unsigned long)last_sense);
+        bringup_or_fail();
+        return;
+    }
+    case ST_HUB_WAIT:
+        if (hcd_port_speed() == HCD_SPEED_NONE) { teardown(); return; }
+        if (!time_reached(hub_scan_at)) return;
+        hub_scan_at = make_timeout_time_ms(100);  // bound the control traffic
+        if (usb_hub_scan_drive(&drive) == HCD_OK) {
+            via_hub = true;
+            bringup_or_fail();
+            return;
+        }
+        if (time_reached(hub_wait_deadline)) {
+            printf("msc: no drive found behind hub\n");
             enter_failed();
         }
         return;
-    }
     case ST_READY:
         if (hcd_port_speed() == HCD_SPEED_NONE) { teardown(); return; }
         if (via_hub && !usb_hub_drive_present()) { teardown(); return; }
