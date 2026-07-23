@@ -35,6 +35,8 @@ extern "C" {
 #include "p8_preprocess.h"
 #include "usb/usb_msc.h"
 #include "touch_input.h"
+#include "hw_buttons.h"
+#include "panel_status.h"
 #include "picker.h"
 #include "codeview.h"
 #include "st7796.h"
@@ -93,22 +95,26 @@ static void present_frame(void) {
 #endif
 }
 
-// ---- Per-frame game-loop break: poll touch, exit on MENU, pause+view on CODE -----
+// ---- Per-frame game-loop break: physical buttons; CANCEL exits, PAGE views code ---
+static const char *s_running_path = NULL;   // cart being run (for panel repaints)
+
 static int cart_loop_break(void) {
-    usb_msc_task();        // keep the USB host alive across frames (hotplug-safe)
-    touch_input_update();  // poll touch + inject PICO-8 buttons (before _update reads btn)
-    if (touch_input_code_requested()) {   // CODE tapped -> pause, show source, resume
+    usb_msc_task();          // keep the USB host alive across frames (hotplug-safe)
+    touch_input_update();    // game-area touch -> PICO-8 mouse
+    hw_buttons_update();     // physical buttons -> btn() + menu/code latches
+    panel_status_battery_tick();
+    if (hw_buttons_code_requested()) {   // PAGE pressed -> pause, show source, resume
         int len = 0;
         const char *src = p8_editor_text(&len);
         codeview_show(src, len, usb_msc_task);
-        // Repaint the in-game frame: black bars + controls; the next present (after
-        // _draw) repaints the 256x256 game window, so the cart resumes in place.
+        // Repaint the in-game frame: black bars + status panels; the next present
+        // (after _draw) repaints the 256x256 game window, so the cart resumes in place.
         st7796_fill_screen(0x0000);
-        touch_input_draw_controls();
-        touch_input_menu_requested();   // discard stray flags from the viewer session
-        touch_input_code_requested();
+        panel_status_draw(s_running_path);
+        hw_buttons_menu_requested();   // discard stray latches from the viewer session
+        hw_buttons_code_requested();
     }
-    return touch_input_menu_requested() ? 1 : 0;   // MENU tapped -> break back to picker
+    return hw_buttons_menu_requested() ? 1 : 0;   // CANCEL pressed -> back to picker
 }
 
 // ---- Cart list (ROM volume 0: + USB volume 1:) --------------------------------
@@ -232,7 +238,8 @@ int main(void) {
     DIAG("clk_sys=%u Hz\n", (unsigned)clock_get_hz(clk_sys));
 
     fw2_display_init();
-    touch_input_init();        // FT6336U + draw on-screen d-pad / O / X into the panels
+    touch_input_init();        // FT6336U (game-area touch -> PICO-8 mouse)
+    hw_buttons_init();         // UART keyboard coprocessor (physical buttons)
     board_backlight_set(40);   // dim so the verification camera doesn't clip
 
     // PSRAM: first RAMDISK_BYTES = FatFS ramdisk, remainder = Lua TLSF heap.
@@ -304,11 +311,15 @@ int main(void) {
             continue;   // back to the picker
         }
 
-        // The picker repainted the whole panel; restore the in-game controls and a
-        // black background before the cart's first present blits the image window.
+        // The picker repainted the whole panel; restore the side panels (cart name
+        // + battery) and a black background before the cart's first present.
         st7796_fill_screen(0x0000);
-        touch_input_draw_controls();
-        touch_input_menu_requested();   // clear any stale MENU flag before running
+        panel_status_draw(path);
+        hw_buttons_menu_requested();    // clear stale latches before running
+        hw_buttons_code_requested();
+        s_running_path = path;
+        DIAG("uartkbd: %u frames, %u errors\n",
+             (unsigned)uartkbd_frames(), (unsigned)uartkbd_errors());
 
         DIAG("running cart %s\n", path);
         int rc = p8_cart_run(L, path);
