@@ -166,6 +166,7 @@ add_executable(wili8jam_freewili2
     src/fw2/ft6336.c
     src/fw2/uartkbd.c
     src/fw2/uartkbd_parse.c
+    src/fw2/hw_buttons.c
     src/fw2/touch_input.c
     src/fw2/picker.c
     src/fw2/codeview.c
