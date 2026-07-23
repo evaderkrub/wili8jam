@@ -283,14 +283,14 @@ int main(void) {
     p8_snapshot_globals(L);
 
     p8_set_present_cb(present_frame);
-    p8_set_loop_break_cb(cart_loop_break);   // exit a running cart on a MENU tap
+    p8_set_loop_break_cb(cart_loop_break);   // exit a running cart on CANCEL
 
     // Build the initial cart list: ROM carts (always) + any USB carts present at boot.
     usb_host_boot();
     rebuild_cart_list();
 
     // Touch-driven loop: show the picker (re-scanning on USB hotplug); tapping a row
-    // launches it, tapping the row's CODE marker views its source; MENU exits a cart.
+    // launches it, tapping the row's CODE marker views its source; CANCEL exits a cart.
     // `focus` keeps the last-used cart selected so exiting returns to its page.
     int focus = -1;
     while (true) {

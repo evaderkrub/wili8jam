@@ -65,7 +65,7 @@ hcd_result_t usb_hub_attach(const usb_device_t *dev) {
     sleep_ms(2 * hd[5] + 20);   // power-on to power-good
 
     // NOTE (deviation from the plan, deliberate): the status-change interrupt
-    // endpoint is installed at the END of a successful usb_hub_wait_drive(),
+    // endpoint is installed at the END of a successful usb_hub_scan_drive(),
     // not here. Reason: SIE_STATUS.TRANS_COMPLETE is shared -- regs/usb.h says
     // it is "Raised by host if: ... An IN packet is received and the
     // `LAST_BUFF` bit is set in the buffer control register", which includes
@@ -74,7 +74,7 @@ hcd_result_t usb_hub_attach(const usb_device_t *dev) {
     // wait_drive is busy with EPX control transfers, spuriously completing
     // sie_wait_trans_complete(). Installing late also avoids leaving the int
     // EP polling a stale address across the bus reset in the wait-drive-
-    // timeout retry path. Nothing is lost: wait_drive detects changes by
+    // timeout retry path. Nothing is lost: scan_drive detects changes by
     // GetPortStatus polling, and a hub holds change bits until polled, so the
     // first int-EP report after a late install still reflects earlier events.
     return HCD_OK;

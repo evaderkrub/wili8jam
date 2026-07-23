@@ -135,8 +135,9 @@ static msc_result_t scsi_bringup(void) {
 // ---------------------------------------------------------------------------
 
 static absolute_time_t failed_retry_at;
-static absolute_time_t hub_wait_deadline;   // ST_HUB_WAIT: overall drive-wait window
+static absolute_time_t hub_wait_deadline;   // ST_HUB_WAIT: initial fast-scan window
 static absolute_time_t hub_scan_at;         // ST_HUB_WAIT: next port-scan time
+static bool            hub_idle_watch;      // ST_HUB_WAIT: window expired, relaxed cadence
 
 static void teardown(void) {
     state = ST_DISCONNECTED;
@@ -200,6 +201,7 @@ void usb_msc_task(void) {
             state = ST_HUB_WAIT;
             hub_wait_deadline = make_timeout_time_ms(5000);
             hub_scan_at = get_absolute_time();    // first scan immediately
+            hub_idle_watch = false;
             return;
         } else if (dev.cfg.is_msc) {
             drive = dev;
@@ -215,15 +217,21 @@ void usb_msc_task(void) {
     case ST_HUB_WAIT:
         if (hcd_port_speed() == HCD_SPEED_NONE) { teardown(); return; }
         if (!time_reached(hub_scan_at)) return;
-        hub_scan_at = make_timeout_time_ms(100);  // bound the control traffic
+        // Stay in this state indefinitely: a no-device scan pass is one
+        // GetPortStatus per port (a few ms). 100 ms cadence during the initial
+        // window (fast boot-time mount), 500 ms once it's clear no drive is
+        // attached (hotplug watch). Falling through to FAILED/teardown instead
+        // re-ran the ~300 ms attach-debounce + bus-reset + hub enumeration
+        // every ~7 s forever — a periodic game-loop stall in ROM-only play.
+        hub_scan_at = make_timeout_time_ms(hub_idle_watch ? 500 : 100);
         if (usb_hub_scan_drive(&drive) == HCD_OK) {
             via_hub = true;
             bringup_or_fail();
             return;
         }
-        if (time_reached(hub_wait_deadline)) {
-            printf("msc: no drive found behind hub\n");
-            enter_failed();
+        if (!hub_idle_watch && time_reached(hub_wait_deadline)) {
+            printf("msc: no drive behind hub; watching for hotplug\n");
+            hub_idle_watch = true;
         }
         return;
     case ST_READY:
