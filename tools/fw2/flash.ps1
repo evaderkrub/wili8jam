@@ -15,10 +15,29 @@ foreach ($p in @($OpenOcd, $OcdScripts)) { if (-not (Test-Path $p)) { throw "Mis
 if (-not (Test-Path $Elf)) { throw "ELF not found: $Elf (build first)" }
 
 $elfFwd = $Elf -replace '\\','/'
+
+# OpenOCD's RP2350 reset does NOT reset the DMA block, and firmware DMA channels
+# that write SRAM keep running while the cores are halted (the uartkbd UART-RX
+# ring runs in endless mode; audio RX streams too). A live channel scribbles over
+# OpenOCD's SRAM flash-staging buffers, so keyboard frames end up written to QSPI
+# and verify fails with a checksum mismatch. Stop every channel (CTRL.EN=0, then
+# CHAN_ABORT) after reset-halt and before programming.
+$tcl = @"
+adapter speed $AdapterKHz
+init
+reset halt
+for {set ch 0} {`$ch < 16} {incr ch} {
+    mww [expr {0x50000000 + `$ch * 0x40 + 0x0c}] 0
+}
+mww 0x50000464 0xFFFF
+program {$elfFwd} verify reset exit
+"@
+$tclFile = "$env:TEMP\fw2_flash.tcl"
+Set-Content -Path $tclFile -Value $tcl -Encoding ascii
+
 & $OpenOcd -s $OcdScripts `
     -f "interface/cmsis-dap.cfg" `
-    -c "adapter speed $AdapterKHz" `
     -f "target/rp2350.cfg" `
-    -c "program {$elfFwd} verify reset exit"
+    -f $tclFile
 if ($LASTEXITCODE -ne 0) { throw "openocd program failed ($LASTEXITCODE)" }
 Write-Host "FLASHED + reset -> $Elf"
