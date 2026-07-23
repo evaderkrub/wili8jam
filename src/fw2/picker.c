@@ -13,6 +13,7 @@
 #include "picker.h"
 #include "st7796.h"
 #include "ft6336.h"
+#include "uartkbd.h"
 #include "diag.h"
 
 static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
@@ -34,6 +35,7 @@ static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); 
 #define C_HILITE   be(0xFD20)   // orange (tap feedback)
 #define C_FOCUS    be(0x034A)   // teal-green (the last-used cart, on re-entry)
 #define C_MARK     be(0xFFE0)   // yellow (focus left-stripe)
+#define C_SEL      be(0x4A69)   // gray-blue (button-nav selection cursor)
 #define C_BTN_ON   be(0x4208)   // active footer button
 #define C_BTN_OFF  be(0x1082)   // disabled footer button
 #define C_WHITE    be(0xFFFF)
@@ -63,7 +65,7 @@ static void draw_row(const char (*paths)[80], int idx, int r, uint16_t bg, uint1
     st7796_draw_text(12, y + (ROW_H - 16) / 2, 2, fg, bg, nm);
 }
 
-static void draw_page(const char (*paths)[80], int n, int page, int focus) {
+static void draw_page(const char (*paths)[80], int n, int page, int focus, int sel) {
     st7796_fill_screen(C_BG);
 
     st7796_fill_rect(0, 0, 480, TITLE_H, C_TITLE_BG);
@@ -74,9 +76,13 @@ static void draw_page(const char (*paths)[80], int n, int page, int focus) {
         int idx = start + r;
         if (idx >= n) break;
         int ry = TITLE_H + r * ROW_H;
-        uint16_t bg = (idx == focus) ? C_FOCUS : ((r & 1) ? C_ROW_B : C_ROW_A);
+        uint16_t bg = (idx == sel) ? C_SEL
+                    : (idx == focus) ? C_FOCUS
+                    : ((r & 1) ? C_ROW_B : C_ROW_A);
         draw_row(paths, idx, r, bg, C_WHITE);
-        if (idx == focus)
+        if (idx == sel)
+            st7796_fill_rect(0, ry, 5, ROW_H, C_WHITE);  // white stripe = nav cursor
+        else if (idx == focus)
             st7796_fill_rect(0, ry, 5, ROW_H, C_MARK);   // left stripe = last-used cart
         // Right-edge CODE marker (tap here to view source instead of launching).
         st7796_fill_rect(ROW_CODE_X, ry, 480 - ROW_CODE_X, ROW_H, be(0x0208));
@@ -100,14 +106,15 @@ static void draw_page(const char (*paths)[80], int n, int page, int focus) {
 int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_view_code,
                int focus) {
     // Open on the page holding the last-used cart so exiting a cart lands you back
-    // where you were, with that row highlighted (focus<0 or out of range = page 0).
+    // where you were; the nav cursor starts there too (focus<0 or out of range = top).
     int page = (focus >= 0 && focus < *pn) ? focus / ROWS_PER_PAGE : 0;
+    int sel  = (focus >= 0 && focus < *pn) ? focus : 0;
     if (out_view_code) *out_view_code = false;
-    draw_page(paths, *pn, page, focus);
+    draw_page(paths, *pn, page, focus, sel);
     DIAG("picker: %d carts, %d page(s), focus %d\n", *pn, npages_of(*pn), focus);
 
-    // Treat a finger already down on entry (e.g. the MENU-exit tap) as the prior
-    // state so only a fresh press registers.
+    // Treat a finger already down on entry as the prior state so only a fresh
+    // press registers.
     uint16_t tx = 0, ty = 0;
     bool prev_down = ft6336_poll(&tx, &ty);
 
@@ -115,9 +122,44 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_v
         if (poll && poll()) {                      // USB hotplug -> list changed
             int np = npages_of(*pn);
             if (page >= np) page = np ? np - 1 : 0; // clamp if the list shrank
-            draw_page(paths, *pn, page, focus);
+            if (sel >= *pn) sel = *pn ? *pn - 1 : 0;
+            draw_page(paths, *pn, page, focus, sel);
         }
         int n = *pn;                               // current count (may change between passes)
+
+        // ---- Physical buttons: nav moves the cursor, OK/CENTER launches, ----
+        // ---- HOME views source, LEFT/RIGHT/PAGE page.                     ----
+        uartkbd_task();
+        uartkbd_event_t ev;
+        while (uartkbd_next_event(&ev)) {
+            if (!ev.pressed || n <= 0) continue;
+            int npages = npages_of(n);
+            switch (ev.btn) {
+            case UARTKBD_BTN_NAV_UP:
+                if (sel > 0) { sel--; page = sel / ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
+                break;
+            case UARTKBD_BTN_NAV_DOWN:
+                if (sel < n - 1) { sel++; page = sel / ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
+                break;
+            case UARTKBD_BTN_NAV_LEFT:
+                if (page > 0) { page--; sel = page * ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
+                break;
+            case UARTKBD_BTN_NAV_RIGHT:
+            case UARTKBD_BTN_PAGE:
+                if (page < npages - 1) { page++; sel = page * ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
+                break;
+            case UARTKBD_BTN_OK:
+            case UARTKBD_BTN_NAV_CENTER:
+                DIAG("picker: launch [%d] %s (button)\n", sel, paths[sel]);
+                return sel;
+            case UARTKBD_BTN_HOME:
+                if (out_view_code) *out_view_code = true;
+                DIAG("picker: code [%d] %s (button)\n", sel, paths[sel]);
+                return sel;
+            default: break;
+            }
+        }
+
         bool down = ft6336_poll(&tx, &ty);
         bool fresh = down && !prev_down;
         prev_down = down;
@@ -126,9 +168,9 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_v
         int x = tx, y = ty;
         if (y >= FOOT_Y) {                         // footer
             if (x < FOOT_BTN_W) {
-                if (page > 0) { page--; draw_page(paths, n, page, focus); }
+                if (page > 0) { page--; draw_page(paths, n, page, focus, sel); }
             } else if (x >= 480 - FOOT_BTN_W) {
-                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page, focus); }
+                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page, focus, sel); }
             }
             continue;
         }
