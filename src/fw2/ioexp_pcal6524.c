@@ -40,6 +40,19 @@ void ioexp_mic_pwr_drive(bool on) {
     DIAG("ioexp: MIC_PWR -> %d (%s)\n", on ? 1 : 0, ok ? "ACK" : "NAK");
 }
 
+void ioexp_screen_reset_pulse(void) {
+    // Panel RESX needs >=10 us low; each commit is a 4-byte I2C write at
+    // 400 kHz (~100 us) so the pulse width is already ample, but hold low a
+    // beat anyway. 120 ms after release before the panel accepts commands.
+    s_values[IOEXP_SCREEN_NRST] = 0;
+    bool ok = ioexp_commit();
+    sleep_ms(1);
+    s_values[IOEXP_SCREEN_NRST] = 1;
+    ok = ioexp_commit() && ok;
+    sleep_ms(120);
+    DIAG("ioexp: SCREEN_NRST pulse (%s)\n", ok ? "ACK" : "NAK");
+}
+
 void ioexp_hub_power(bool on) {
     s_values[IOEXP_HP1_EN] = on ? 1 : 0;
     s_values[IOEXP_HP2_EN] = on ? 1 : 0;

@@ -5,8 +5,8 @@
 // (freewili-firmware/rmpLib/st7789.cpp, WILI_TWO_DISPLAY 480x320 path):
 //   - SPI1 on SCLK=GPIO10 / MOSI=GPIO11, <=100 MHz (divider-limited from clk_peri)
 //   - DC=GPIO8, CS=GPIO9 as SIO; all four signals at 12 mA drive
-//   - NO hardware reset: FW2 exposes no LCD reset GPIO; panel RESX is handled in
-//     hardware and the controller is reset with SWRESET (0x01) only.
+//   - Hardware reset: panel RESX is SCREEN_NRST on the PCAL6524 IO expander
+//     (no RP2350 GPIO); init pulses it low->high before the SWRESET sequence.
 //
 // REQUIRES board_init() to have re-sourced clk_peri from clk_sys after the overclock
 // — otherwise the SPI peripheral has no clock and the panel stays dark.
@@ -14,6 +14,7 @@
 #include "st7796.h"
 #include "font5x7.h"
 #include "board.h"
+#include "ioexp_pcal6524.h"
 #include "pico/stdlib.h"
 #include "hardware/spi.h"
 #include "hardware/clocks.h"
@@ -70,6 +71,12 @@ static void cmd(uint8_t c, const uint8_t *params, size_t nparams) {
 }
 
 void st7796_init(void) {
+    // Hardware-reset the panel first. RESX lives on the IO expander
+    // (SCREEN_NRST, port 1 bit 2); ioexp_init() latches it high but a
+    // brownout can leave the panel controller wedged in a state SWRESET
+    // alone cannot recover — it ignores SPI entirely until RESX pulses.
+    ioexp_screen_reset_pulse();
+
     // Request 100 MHz — the panel's proven rate. The SSP divider yields the
     // closest achievable rate NOT exceeding the request (100 MHz at a 200 MHz
     // clk_peri; 66 MHz at 264 MHz). Never let SPI scale past the proven rate.

@@ -44,6 +44,7 @@ bool ioexp_init(void);                  // I2C1 up + write defaults (outputs the
 void ioexp_usb_dplus_drive(bool level); // gate the 1.5K USB D+ pull-up + commit
 void ioexp_mic_pwr_drive(bool on);      // drive MIC_PWR (active-high) + commit
 void ioexp_hub_power(bool on);          // drive HP1_EN + HP2_EN (USB hub port power) + commit
+void ioexp_screen_reset_pulse(void);    // hardware-reset the LCD: NRST low -> high + 120 ms settle
 bool ioexp_commit(void);                // rewrite the 3 output ports from the shadow
 
 #endif // IOEXP_PCAL6524_H
