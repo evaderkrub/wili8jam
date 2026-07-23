@@ -168,9 +168,9 @@ int picker_run(const char (*paths)[80], int *pn, bool (*poll)(void), bool *out_v
         int x = tx, y = ty;
         if (y >= FOOT_Y) {                         // footer
             if (x < FOOT_BTN_W) {
-                if (page > 0) { page--; draw_page(paths, n, page, focus, sel); }
+                if (page > 0) { page--; sel = page * ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
             } else if (x >= 480 - FOOT_BTN_W) {
-                if (page < npages_of(n) - 1) { page++; draw_page(paths, n, page, focus, sel); }
+                if (page < npages_of(n) - 1) { page++; sel = page * ROWS_PER_PAGE; draw_page(paths, n, page, focus, sel); }
             }
             continue;
         }
