@@ -12,6 +12,7 @@
 #include "codeview.h"
 #include "st7796.h"
 #include "ft6336.h"
+#include "uartkbd.h"
 
 static inline uint16_t be(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
 
@@ -97,6 +98,22 @@ void codeview_show(const char *src, int len, void (*poll)(void)) {
 
     while (true) {
         if (poll) poll();
+
+        // Physical buttons: NAV_UP/NAV_DOWN page-scroll, PAGE = down, CANCEL = back.
+        uartkbd_task();
+        uartkbd_event_t ev;
+        while (uartkbd_next_event(&ev)) {
+            if (!ev.pressed) continue;
+            if (ev.btn == UARTKBD_BTN_CANCEL) return;
+            int nt = top;
+            if (ev.btn == UARTKBD_BTN_NAV_UP) nt = top - page;
+            else if (ev.btn == UARTKBD_BTN_NAV_DOWN || ev.btn == UARTKBD_BTN_PAGE) nt = top + page;
+            else continue;
+            if (nt < 0) nt = 0;
+            if (nt > maxtop) nt = maxtop;
+            if (nt != top) { top = nt; draw_screen(src, len, top, total); }
+        }
+
         bool down = ft6336_poll(&tx, &ty);
         bool fresh = down && !prev_down;
         prev_down = down;
